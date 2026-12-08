@@ -585,6 +585,8 @@ def test_manifest_is_immutable_and_drives_scoped_multipart_lifecycle(
     assert download.status_code == 200
     assert download.json()["contains_packs"] is False
     assert "curl --fail --location" in download.json()["shell_command"]
+    assert "manifest.json" in download.json()["shell_command"]
+    assert "courier restore --transport" in download.json()["shell_command"]
     assert "python -m data_registry.retrieve" in download.json()["server_retrieve_command"]
     assert download.json()["objects"][0]["transport_bytes"] == len(content)
     overview = client.get("/api/v1/admin/overview", headers=ADMIN)

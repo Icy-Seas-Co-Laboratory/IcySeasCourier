@@ -75,11 +75,25 @@ enum Command {
         #[arg(long)]
         destination: PathBuf,
     },
+    /// Restore and verify previously downloaded raw transport objects.
+    Restore {
+        #[arg(long)]
+        transport: PathBuf,
+        #[arg(long)]
+        destination: PathBuf,
+    },
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Command::Restore {
+        transport,
+        destination,
+    } = &cli.command
+    {
+        return retrieve::restore_local(transport, destination, cli.json);
+    }
     if let Command::Retrieve {
         registry,
         transfer,
@@ -151,7 +165,7 @@ async fn main() -> Result<()> {
         Command::Cancel { transfer_id } => {
             change(&store, transfer_id, TransferStatus::Cancelled, cli.json)?
         }
-        Command::Retrieve { .. } => unreachable!(),
+        Command::Retrieve { .. } | Command::Restore { .. } => unreachable!(),
     }
     Ok(())
 }

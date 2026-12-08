@@ -68,6 +68,8 @@ The development CLI uploads directly to its configured S3-compatible data plane 
 
 For a headless machine, build the CLI with `cargo build --release -p courier-cli` and place `target/release/courier` on that machine's PATH. An administrator can open a completed transfer or project in the Registry console and copy its **Retrieve on another machine** command. The CLI asks for a project-scoped, read-only download invitation through a silent shell prompt. It downloads directly from the Registry-authorized S3 URLs, reconstructs packed files, verifies every logical file against the manifest, and publishes a new destination directory only after verification succeeds. The destination machine must reach both the Registry HTTPS address and the public S3 endpoint.
 
+The console also provides **Server / raw S3 commands** for an administrator to share short-lived download links. Its command downloads the transport objects and manifest, then runs `courier restore --transport <transport-directory> --destination <new-directory>` to reconstruct and verify the original files. The recipient needs a Courier CLI build that includes `restore`, and must run the command before the links expire. The manifest and links give access to the dataset, so share the command securely.
+
 Use `--state-db ./courier.db` for an isolated development database and `--json` for automation.
 
 ## Development

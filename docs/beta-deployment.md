@@ -23,7 +23,7 @@ Courier Desktop
                          PostgreSQL             verification worker
 ```
 
-The tunnel makes outbound connections, so the host needs no public inbound port. A small Courier gateway owns loopback port 8020 for Cloudflare and loopback port 8021 for Headscale, forwarding both to Registry's private container port 8010. The S3 API owns loopback port 8333. PostgreSQL and the SeaweedFS master port exist only on the internal `courier-backend` network. Courier's admin console and admin API independently enforce the configured client networks even when traffic arrived through a proxy.
+The tunnel makes outbound connections, so the host needs no public inbound port. A small Courier gateway owns loopback port 8020 for Cloudflare and loopback port 8021 for Headscale, forwarding both to Registry's private container port 8010. The S3 API owns loopback port 8333. PostgreSQL and the SeaweedFS master port exist only on the internal `courier-backend` network. Courier's admin console and admin API enforce the configured client networks even when traffic arrived through a proxy. The beta example permits public access to the admin login, which requires the admin key and TOTP.
 
 ## Prerequisites
 
@@ -42,6 +42,8 @@ cp .env.beta.example .env
 chmod 600 .env
 # Edit .env and replace every CHANGE_ME value before continuing.
 ```
+
+For public admin login, set `REGISTRY_ADMIN_ALLOWED_NETWORKS=0.0.0.0/0,::/0` in the host `.env`, including on existing deployments. The console requires the admin key and TOTP; enroll the authenticator promptly. To limit access to known client networks instead, replace these ranges with their CIDRs.
 
 Keep the default single-process rate limits initially. They can be adjusted in `.env` without introducing a shared rate-limit service.
 
@@ -88,7 +90,7 @@ curl --fail https://courier.icyseascolab.io/api/v1/version
 curl --fail https://courier.icyseascolab.io/ready
 ```
 
-Complete the beta acceptance transfer from a separate client to prove that a presigned multipart upload traverses the S3 tunnel and reaches independent verification. Confirm that `/admin/` and `/api/v1/admin/overview` return `403` from a client outside `REGISTRY_ADMIN_ALLOWED_NETWORKS`. Also confirm that ports 8020, 8021, and 8333 are loopback-only and that ports 8010, 5432, and 9333 are not published on the host.
+Complete the beta acceptance transfer from a separate client to prove that a presigned multipart upload traverses the S3 tunnel and reaches independent verification. Confirm that `https://courier.icyseascolab.io/admin/` opens and that `/api/v1/admin/overview` rejects an unauthenticated request. If the allowed networks are restricted, also confirm that clients outside those networks receive `403`. Also confirm that ports 8020, 8021, and 8333 are loopback-only and that ports 8010, 5432, and 9333 are not published on the host.
 
 ## Admin access over Headscale
 
@@ -103,7 +105,7 @@ The browser URL is HTTP, but its packets remain end-to-end encrypted by the tail
 
 When using the repository startup helper, `./scripts/dev-up.sh --tailscale` performs the same setup without attempting privilege escalation. If the local Tailscale installation requires elevated access, the helper prints the exact `sudo tailscale serve` command instead.
 
-Open the `http://<courier-host>.<headscale-base-domain>/admin/` URL printed by Serve, not the public Cloudflare hostname. Courier's default admin range covers the tailnet's `100.64.0.0/10` IPv4 allocation; narrow it to approved device addresses if desired. Do not change `REGISTRY_BIND_ADDRESS` to `0.0.0.0`.
+Alternatively, open the `http://<courier-host>.<headscale-base-domain>/admin/` URL printed by Serve. The application default admin range covers the tailnet's `100.64.0.0/10` IPv4 allocation; the beta example also allows public access. Do not change `REGISTRY_BIND_ADDRESS` to `0.0.0.0`.
 
 ### First administrator setup
 
@@ -120,7 +122,7 @@ docker compose exec postgres psql -U registry -d registry \
 
 ## Create beta access
 
-Open the tailnet-only admin URL described above from an approved VPN client and complete TOTP authentication:
+Open `https://courier.icyseascolab.io/admin/` and complete TOTP authentication:
 
 1. Create an active project with its stable project code.
 2. Choose the invitation access type. Use **Upload datasets** for contributors, or **Download verified datasets** for a read-only client delivery. Select the authorized project(s), expiry, and use limit; upload invitations may also set a maximum transfer size.

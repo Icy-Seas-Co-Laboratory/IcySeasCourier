@@ -213,6 +213,81 @@ async fn restore(
     Ok(())
 }
 
+pub fn restore_local(transport: &Path, destination: &Path, json: bool) -> Result<()> {
+    ensure!(
+        !destination.exists(),
+        "destination already exists: {}",
+        destination.display()
+    );
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    ensure!(
+        parent.is_dir(),
+        "destination parent does not exist: {}",
+        parent.display()
+    );
+    let name = destination
+        .file_name()
+        .context("destination must name a new directory")?
+        .to_string_lossy();
+    let manifest: Manifest =
+        serde_json::from_reader(fs::File::open(transport.join("manifest.json"))?)?;
+    let partial = parent.join(format!(".{name}.courier-partial-{}", Uuid::new_v4()));
+    fs::create_dir(&partial)?;
+    let result = (|| -> Result<()> {
+        let mut paths = HashSet::new();
+        let mut objects: HashMap<Uuid, Vec<&ManifestFile>> = HashMap::new();
+        for file in &manifest.files {
+            safe_path(&partial, &file.path)?;
+            ensure!(
+                paths.insert(file.path.to_lowercase()),
+                "duplicate manifest path: {}",
+                file.path
+            );
+            objects
+                .entry(file.transport.object_id)
+                .or_default()
+                .push(file);
+        }
+        for (id, mut files) in objects {
+            files.sort_by_key(|file| file.transport.member_index);
+            let pack = transport.join(format!("{id}.iscpack.zst"));
+            let payload = transport.join(format!("{id}.payload"));
+            ensure!(
+                pack.exists() != payload.exists(),
+                "expected exactly one transport object for {id}"
+            );
+            let (kind, path) = if pack.exists() {
+                ("pack", pack)
+            } else {
+                ("file", payload)
+            };
+            restore_object(kind, &path, &partial, &files)?;
+        }
+        fs::rename(&partial, destination)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&partial);
+    }
+    result?;
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"destination": destination.display().to_string(), "file_count": manifest.files.len(), "verified": true})
+        );
+    } else {
+        println!(
+            "Restored and verified {} files to {}",
+            manifest.files.len(),
+            destination.display()
+        );
+    }
+    Ok(())
+}
+
 pub async fn run(registry: &str, transfer: &str, destination: &Path, json: bool) -> Result<()> {
     let url = url::Url::parse(registry).context("invalid Registry URL")?;
     ensure!(
@@ -365,5 +440,37 @@ mod tests {
             ..file
         };
         assert!(restore_object("pack", &cache, &destination, &[&changed]).is_err());
+    }
+
+    #[test]
+    fn local_restore_verifies_and_publishes_only_valid_data() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let transport = root.path().join("transport");
+        let destination = root.path().join("restored");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&transport).unwrap();
+        fs::write(source.join("file.txt"), b"original").unwrap();
+        let files =
+            inventory_transfer(Uuid::new_v4(), &source, &InventoryOptions::default()).unwrap();
+        let id = Uuid::new_v4();
+        let payload = transport.join(format!("{id}.payload"));
+        fs::write(&payload, b"changed").unwrap();
+        let manifest = serde_json::json!({"files": [{
+            "path": "file.txt", "size": files[0].size, "mtime": Utc::now(),
+            "digest": {"algorithm": files[0].hash_algorithm, "value": files[0].sha256},
+            "transport": {"object_id": id, "member_index": 0}
+        }]});
+        fs::write(
+            transport.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(restore_local(&transport, &destination, false).is_err());
+        assert!(!destination.exists());
+        fs::write(payload, b"original").unwrap();
+        restore_local(&transport, &destination, false).unwrap();
+        assert_eq!(fs::read(destination.join("file.txt")).unwrap(), b"original");
+        assert!(restore_local(&transport, &destination, false).is_err());
     }
 }

@@ -527,12 +527,15 @@ def create_admin_download_plan(
     transfer = database.scalar(select(Transfer).where(Transfer.public_id == transfer_id))
     if transfer is None:
         raise HTTPException(status_code=404, detail="transfer not found")
-    if transfer.status != "complete":
+    if transfer.status != "complete" or transfer.manifest is None:
         raise HTTPException(status_code=409, detail="only verified transfers can be downloaded")
 
     directory = f"{transfer.public_id}-transport"
     objects = []
     commands = [f"mkdir -p {shlex.quote(directory)}"]
+    manifest = json.dumps(transfer.manifest, ensure_ascii=True, separators=(",", ":"))
+    manifest_path = shlex.quote(f"{directory}/manifest.json")
+    commands.append(f"printf '%s' {shlex.quote(manifest)} > {manifest_path}")
     for item in sorted(transfer.transport_objects, key=lambda value: str(value.id)):
         extension = "iscpack.zst" if item.kind == "pack" else "payload"
         filename = f"{item.id}.{extension}"
@@ -557,6 +560,10 @@ def create_admin_download_plan(
         commands.append(
             f"curl --fail --location --output {shlex.quote(destination)} {shlex.quote(url)}"
         )
+    commands.append(
+        f"courier restore --transport {shlex.quote(directory)} "
+        f"--destination {shlex.quote(f'{transfer.public_id}-restored')}"
+    )
     record_event(
         database,
         actor=actor,
@@ -575,7 +582,7 @@ def create_admin_download_plan(
             f"{shlex.quote(transfer.public_id)} "
             f"{shlex.quote(f'/exports/{transfer.public_id}')}"
         ),
-        shell_command="\n".join(commands),
+        shell_command=" &&\n".join(commands),
         objects=objects,
     )
 

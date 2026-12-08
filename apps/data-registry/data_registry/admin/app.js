@@ -232,11 +232,9 @@ async function generateDownloadPlan(id) {
   const plan = await api(`/transfers/${encodeURIComponent(id)}/downloads`, { method: "POST" });
   state.downloadCommand = plan.shell_command;
   state.retrieveCommand = plan.server_retrieve_command;
-  const warning = plan.contains_packs
-    ? "This downloads verified Courier transport objects. Pack files still require Courier unpacking to restore the original directory tree."
-    : "This transfer contains standalone payloads; use the manifest file list to restore their original names and paths.";
+  const warning = "Downloads the manifest and raw transport objects, then uses the Courier CLI to restore and verify the original files. Install a Courier CLI version that supports restore and choose a new destination directory.";
   const commandStyle = "max-height:220px;overflow:auto;padding:11px;border-radius:7px;background:#182b34;color:#e5f2f5;font-size:10px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere";
-  $("#download-plan").innerHTML = `<div class="evidence"><span>Server-side recovery · reconstruct and verify on the Registry host</span><p class="sub">Run from the Courier deployment directory. The completed dataset appears under the configured export directory.</p><pre id="retrieve-command" style="${commandStyle}">${escapeHtml(plan.server_retrieve_command)}</pre><button type="button" class="secondary" data-copy-retrieve>Copy retrieval command</button></div><div class="evidence"><span>Raw S3 transport objects · links expire in ${Math.round(plan.expires_in_seconds / 60)} minutes</span><p class="sub">${escapeHtml(warning)}</p><pre id="download-command" style="${commandStyle}">${escapeHtml(plan.shell_command)}</pre><button type="button" class="secondary" data-copy-download>Copy raw download commands</button></div>`;
+  $("#download-plan").innerHTML = `<div class="evidence"><span>Server-side recovery · reconstruct and verify on the Registry host</span><p class="sub">Run from the Courier deployment directory. The completed dataset appears under the configured export directory.</p><pre id="retrieve-command" style="${commandStyle}">${escapeHtml(plan.server_retrieve_command)}</pre><button type="button" class="secondary" data-copy-retrieve>Copy retrieval command</button></div><div class="evidence"><span>Raw S3 transport objects · links expire in ${Math.round(plan.expires_in_seconds / 60)} minutes</span><p class="sub">${escapeHtml(warning)}</p><pre id="download-command" style="${commandStyle}">${escapeHtml(plan.shell_command)}</pre><button type="button" class="secondary" data-copy-download>Copy download and restore commands</button></div>`;
 }
 
 const shellQuote = (value) => `'${value.replaceAll("'", "'\"'\"'")}'`;
