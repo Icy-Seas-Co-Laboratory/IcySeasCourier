@@ -103,7 +103,7 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $toolDirectory
           "COURIER_CODESIGNTOOL=$toolDirectory" >> $env:GITHUB_ENV
 
-      - name: Sign the executable and bundle the Windows installer
+      - name: Sign the installer and portable executable
         shell: pwsh
         working-directory: apps/courier-desktop
         env:
@@ -133,6 +133,11 @@ jobs:
             }
           } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath -Encoding utf8
           npm run tauri -- bundle --target x86_64-pc-windows-msvc --bundles nsis --config $configPath
+          if ($LASTEXITCODE -ne 0) { throw "Tauri could not bundle the signed installer." }
+
+          # Tauri restores the unpatched, unsigned main binary after packaging it.
+          $portable = Join-Path $env:GITHUB_WORKSPACE "target/x86_64-pc-windows-msvc/release/courier-desktop.exe"
+          node $signer $portable
 
       - name: Verify the publisher and timestamp on both Windows files
         shell: pwsh
