@@ -170,12 +170,17 @@ To rebuild a published release's Windows assets with the current signing
 workflow, dispatch **Release Courier for Windows** from the default branch
 and enter the published tag. It builds the tagged source and verifies the
 Windows artifacts before attaching them to that release.
+If the Intel macOS job needs a separate retry, dispatch **Release Courier
+Desktop** from the default branch with the published tag. That dispatch
+builds and notarizes only the Intel DMG.
 
 ## Release verification
 
 After the publication-triggered workflow completes:
 
-1. Confirm all four workflow jobs succeeded from the tagged commit.
+1. Confirm that the release has all five artifacts from builds of the tagged
+   commit. When a platform build was retried in a separate workflow run,
+   check that run's verification results.
 2. On both Mac architectures, inspect the signature and notarization ticket:
 
    ```bash
