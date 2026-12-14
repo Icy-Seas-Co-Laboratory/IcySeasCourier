@@ -10,7 +10,7 @@ The workflow produces:
 - a Windows x64 portable ZIP containing the Authenticode-signed standalone executable and a short README;
 - a Linux x64 AppImage.
 
-Windows release builds use SSL.com eSigner CKA through Windows SignTool.
+Windows release builds use SSL.com eSigner through CodeSignTool.
 The workflow verifies the publisher and timestamp on both the executable and
 installer before packaging and running the launch smoke tests. The Windows
 release job fails before uploading if signing setup or verification fails.
@@ -140,11 +140,14 @@ gh secret set ESIGNER_PASSWORD --env desktop-release
 gh secret set ESIGNER_TOTP_SECRET --env desktop-release
 ```
 
-If CKA loads more than one signing certificate, set the optional environment
-variable `COURIER_WINDOWS_CERTIFICATE_THUMBPRINT` to the desired certificate's
-thumbprint and update it after certificate renewal. The Windows runner
-installs the SHA-256-pinned SSL.com CKA 1.1.3 ZIP. If SSL.com replaces that ZIP
-at its download URL, verify the new archive and update the pin in the workflow.
+The Windows workflow expects the publisher `Icy Seas Co-Laboratory`. To verify
+against a specific certificate as well, set the optional environment variable
+`COURIER_WINDOWS_CERTIFICATE_THUMBPRINT` and update it after certificate
+renewal. CodeSignTool selects the eSigner account's signing credential, so use
+an account with one enrolled code-signing credential. The Windows runner
+installs the SHA-256-pinned SSL.com CodeSignTool 1.3.3 ZIP. If SSL.com replaces
+the archive, verify the new version and update the workflow pin and signer JAR
+path together.
 
 ## Create a release
 
@@ -162,6 +165,11 @@ git push origin courier-v0.1.2
 ```
 
 The workflow rejects a release tag that does not exactly match `courier-v<application-version>`. Create a GitHub Release for that existing tag and publish it (mark it as a prerelease while the beta is ongoing). Publication starts the workflow; the five artifacts are uploaded to that release after they build, and the macOS artifacts are notarized automatically. If a job fails, use **Re-run failed jobs** from the workflow run after correcting the issue.
+
+To rebuild a published release's Windows assets with the current signing
+workflow, dispatch **Release Courier for Windows** from the default branch
+and enter the published tag. It builds the tagged source and verifies the
+Windows artifacts before attaching them to that release.
 
 ## Release verification
 

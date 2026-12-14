@@ -57,10 +57,6 @@ jobs:
             runner: macos-latest
             rust_target: x86_64-apple-darwin
             tauri_args: --target x86_64-apple-darwin --bundles dmg
-          - label: Windows x64
-            runner: windows-latest
-            rust_target: x86_64-pc-windows-msvc
-            tauri_args: --target x86_64-pc-windows-msvc --bundles nsis
           - label: Linux x64
             runner: ubuntu-22.04
             rust_target: x86_64-unknown-linux-gnu
@@ -151,66 +147,6 @@ jobs:
           echo "APPLE_API_KEY_PATH=$api_key_path" >> "$GITHUB_ENV"
           echo "COURIER_SIGNING_KEYCHAIN=$keychain_path" >> "$GITHUB_ENV"
 
-      - name: Configure SSL.com eSigner certificate
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
-          ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
-          ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
-          ESIGNER_MODE: ${{ vars.ESIGNER_MODE }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          foreach ($name in "ESIGNER_USERNAME", "ESIGNER_PASSWORD", "ESIGNER_TOTP_SECRET") {
-            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
-              throw "Set the $name secret in the desktop-release environment before publishing a Windows release."
-            }
-          }
-
-          if ($env:ESIGNER_MODE -notin @("PROD", "product")) {
-            throw "Set ESIGNER_MODE to PROD in the desktop-release environment."
-          }
-          $workDirectory = Join-Path $env:RUNNER_TEMP "courier-esigner"
-          $installDirectory = Join-Path $workDirectory "cka"
-          $archivePath = Join-Path $workDirectory "eSignerCKA.zip"
-          New-Item -ItemType Directory -Force -Path $workDirectory | Out-Null
-          Invoke-WebRequest `
-            -Uri "https://www.ssl.com/download/ssl-com-esigner-cka/" `
-            -OutFile $archivePath
-          # SSL.com serves the current release at this URL. Pin the verified 1.1.3 ZIP.
-          $expectedHash = "c279eb0eda3b78756335b1e31d8610b2da59a46aeb62bcd2f34fa63db68f9509"
-          if ((Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -ne $expectedHash) {
-            throw "The SSL.com eSigner CKA archive did not match the pinned SHA-256."
-          }
-          Expand-Archive -LiteralPath $archivePath -DestinationPath $workDirectory -Force
-          $installer = @(Get-ChildItem -Path $workDirectory -Filter "*.exe" -File -Recurse)
-          if ($installer.Count -ne 1) {
-            throw "Expected exactly one eSigner CKA installer; found $($installer.Count)."
-          }
-          $install = Start-Process -FilePath $installer[0].FullName `
-            -ArgumentList @("/CURRENTUSER", "/VERYSILENT", "/SUPPRESSMSGBOXES", ('/DIR="{0}"' -f $installDirectory)) `
-            -Wait -PassThru
-          if ($install.ExitCode -ne 0) {
-            throw "eSigner CKA installation failed with exit code $($install.ExitCode)."
-          }
-
-          $ckaTool = Join-Path $installDirectory "eSignerCKATool.exe"
-          if (!(Test-Path -LiteralPath $ckaTool)) {
-            throw "eSigner CKA did not install eSignerCKATool.exe."
-          }
-          $masterKey = Join-Path $installDirectory "master.key"
-          & $ckaTool config -mode product -user $env:ESIGNER_USERNAME `
-            -pass $env:ESIGNER_PASSWORD -totp $env:ESIGNER_TOTP_SECRET `
-            -key $masterKey -r *> $null
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $masterKey -PathType Leaf)) {
-            throw "eSigner CKA configuration failed. Check that the GitHub credentials match the enrolled production certificate."
-          }
-
-          & $ckaTool load
-          if ($LASTEXITCODE -ne 0) {
-            throw "eSigner CKA could not load the signing certificate."
-          }
-
       - name: Build, sign, notarize, and attach macOS release artifact
         if: runner.os == 'macOS'
         uses: tauri-apps/tauri-action@v1.0.0
@@ -237,149 +173,6 @@ jobs:
           prerelease: ${{ github.event.release.prerelease }}
           args: ${{ matrix.tauri_args }}
 
-      - name: Build and verify the signed Windows release
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: apps/courier-desktop
-        env:
-          COURIER_WINDOWS_CERTIFICATE_THUMBPRINT: ${{ vars.COURIER_WINDOWS_CERTIFICATE_THUMBPRINT }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $certificates = @(Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert)
-          if ($env:COURIER_WINDOWS_CERTIFICATE_THUMBPRINT) {
-            $certificates = @($certificates | Where-Object Thumbprint -eq $env:COURIER_WINDOWS_CERTIFICATE_THUMBPRINT)
-          }
-          if ($certificates.Count -ne 1) {
-            throw "Expected one matching code-signing certificate in Cert:\CurrentUser\My. Check the eSigner enrollment and COURIER_WINDOWS_CERTIFICATE_THUMBPRINT."
-          }
-          $certificate = $certificates[0]
-          $now = Get-Date
-          if ($now -lt $certificate.NotBefore -or $now -gt $certificate.NotAfter) {
-            throw "The selected code-signing certificate is outside its validity period."
-          }
-
-          $configPath = Join-Path $env:RUNNER_TEMP "courier-esigner/tauri-signing.json"
-          @{
-            bundle = @{
-              windows = @{
-                certificateThumbprint = $certificate.Thumbprint
-                digestAlgorithm = "sha256"
-                timestampUrl = "http://ts.ssl.com"
-                tsp = $true
-              }
-            }
-          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $configPath -Encoding utf8
-          & npm.cmd run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --config $configPath
-          if ($LASTEXITCODE -ne 0) {
-            throw "The Tauri build failed with exit code $LASTEXITCODE."
-          }
-
-          $releaseDirectory = Join-Path $env:GITHUB_WORKSPACE "target/x86_64-pc-windows-msvc/release"
-          $executable = Join-Path $releaseDirectory "courier-desktop.exe"
-          $installers = @(Get-ChildItem -LiteralPath (Join-Path $releaseDirectory "bundle/nsis") -Filter "*-setup.exe" -File)
-          if ($installers.Count -ne 1) {
-            throw "Expected one NSIS installer in $releaseDirectory/bundle/nsis."
-          }
-          foreach ($path in @($executable, $installers[0].FullName)) {
-            $signature = Get-AuthenticodeSignature -LiteralPath $path
-            if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -or
-                -not $signature.TimeStamperCertificate) {
-              throw "Expected a valid, timestamped Authenticode signature from $($certificate.Thumbprint) on '$path'. Signature status: $($signature.Status)."
-            }
-            Write-Host "Verified Authenticode signature on $path"
-          }
-
-      - name: Package portable Windows x64 build
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: apps/courier-desktop
-        run: |
-          $ErrorActionPreference = "Stop"
-          $executable = Join-Path $env:GITHUB_WORKSPACE "target/x86_64-pc-windows-msvc/release/courier-desktop.exe"
-          if (!(Test-Path -LiteralPath $executable -PathType Leaf)) {
-            throw "The Windows release executable was not found at $executable."
-          }
-          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
-          $portableDirectory = Join-Path $env:RUNNER_TEMP "courier-windows-portable"
-          New-Item -ItemType Directory -Path $portableDirectory -Force | Out-Null
-          Copy-Item -LiteralPath $executable -Destination $portableDirectory
-          @(
-            "Icy Seas Courier $version - portable Windows x64"
-            ""
-            "Extract this ZIP, then run courier-desktop.exe. No installation is required."
-            "Requires Windows x64 and the Microsoft Edge WebView2 Runtime. This ZIP does not install WebView2."
-            "If WebView2 is missing, get the Evergreen Runtime from https://developer.microsoft.com/microsoft-edge/webview2/."
-            "If Windows reports a missing VCRUNTIME or MSVCP DLL, install Microsoft's current Visual C++ x64 Redistributable."
-            "See https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist."
-            ""
-            "Courier stores transfer state in your Windows account's local app-data folder and"
-            "Registry credentials in Windows Credential Manager, not beside this executable."
-            "The portable ZIP and NSIS installer use the same per-user Courier data."
-            "Deleting the extracted folder does not delete your saved Courier data."
-          ) | Set-Content -LiteralPath (Join-Path $portableDirectory "README.txt") -Encoding utf8
-          $archive = Join-Path $env:RUNNER_TEMP "Icy-Seas-Courier_${version}_windows-x64-portable.zip"
-          Compress-Archive -Path (Join-Path $portableDirectory "*") -DestinationPath $archive -CompressionLevel Optimal
-          "COURIER_PORTABLE_ARCHIVE=$archive" >> $env:GITHUB_ENV
-
-      - name: Extract and launch the portable Windows x64 build
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $extractedDirectory = Join-Path $env:RUNNER_TEMP "courier-portable-smoke"
-          Expand-Archive -LiteralPath $env:COURIER_PORTABLE_ARCHIVE -DestinationPath $extractedDirectory
-          $executable = Join-Path $extractedDirectory "courier-desktop.exe"
-          if (!(Test-Path -LiteralPath $executable -PathType Leaf) -or
-              !(Test-Path -LiteralPath (Join-Path $extractedDirectory "README.txt") -PathType Leaf)) {
-            throw "The extracted portable ZIP must contain courier-desktop.exe and README.txt."
-          }
-          $signature = Get-AuthenticodeSignature -FilePath $executable
-          if ($signature.Status -ne "Valid") {
-            throw "The portable executable does not have a valid Authenticode signature: $($signature.Status)."
-          }
-          $process = Start-Process -FilePath $executable -WorkingDirectory $extractedDirectory -PassThru
-          try {
-            Start-Sleep -Seconds 5
-            if ($process.HasExited) {
-              throw "The portable executable exited during its startup smoke test (exit code $($process.ExitCode))."
-            }
-          }
-          finally {
-            if (-not $process.HasExited) {
-              Stop-Process -Id $process.Id -Force
-            }
-          }
-
-      - name: Install and launch the signed Windows NSIS bundle
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: apps/courier-desktop
-        run: |
-          & "$env:GITHUB_WORKSPACE/.github/scripts/test-windows-installer.ps1" `
-            -BundleDirectory "$env:GITHUB_WORKSPACE/target/x86_64-pc-windows-msvc/release/bundle/nsis" `
-            -InstallDirectory "$env:RUNNER_TEMP/CourierReleaseInstallerSmoke" `
-            -RequireSignature
-
-      - name: Attach verified Windows release artifacts
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: apps/courier-desktop
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          $installer = @(Get-ChildItem `
-            -Path "$env:GITHUB_WORKSPACE/target/x86_64-pc-windows-msvc/release/bundle/nsis" `
-            -Filter "*-setup.exe" -File -Recurse)
-          if ($installer.Count -ne 1) {
-            throw "Expected exactly one NSIS installer to attach; found $($installer.Count)."
-          }
-          if (!(Test-Path -LiteralPath $env:COURIER_PORTABLE_ARCHIVE -PathType Leaf)) {
-            throw "The portable ZIP was not found at $env:COURIER_PORTABLE_ARCHIVE."
-          }
-          gh release upload $env:RELEASE_TAG `
-            $installer[0].FullName $env:COURIER_PORTABLE_ARCHIVE --clobber
-
       - name: Remove the temporary signing keychain
         if: always() && runner.os == 'macOS'
         shell: bash
@@ -387,3 +180,10 @@ jobs:
           if [ -n "${COURIER_SIGNING_KEYCHAIN:-}" ]; then
             security delete-keychain "$COURIER_SIGNING_KEYCHAIN" || true
           fi
+
+  build-windows:
+    name: Build Windows x64
+    needs: validate-version
+    uses: ./.github/workflows/release-windows.yml
+    with:
+      tag: ${{ github.event.release.tag_name }}
