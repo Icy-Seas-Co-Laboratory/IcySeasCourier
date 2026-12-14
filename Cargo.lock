@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "courier-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "courier-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "blake3",
  "chrono",
@@ -1327,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "courier-desktop"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "blake3",
  "block2",
@@ -1356,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "courier-pack"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "courier-core",
  "serde",
@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "courier-registry"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "courier-transfer"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "aws-config",

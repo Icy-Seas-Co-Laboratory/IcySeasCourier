@@ -6,15 +6,14 @@ The workflow produces:
 
 - a signed and notarized DMG for Apple Silicon Macs;
 - a signed and notarized DMG for Intel Macs;
-- a Windows x64 NSIS installer, Authenticode-signed when SSL.com eSigner is configured;
-- a Windows x64 portable ZIP containing the standalone executable and a short README, with the executable Authenticode-signed when SSL.com eSigner is configured;
+- an Authenticode-signed Windows x64 NSIS installer;
+- a Windows x64 portable ZIP containing the Authenticode-signed standalone executable and a short README;
 - a Linux x64 AppImage.
 
-When SSL.com eSigner has an active, enrolled code-signing certificate, Windows
-builds use eSigner CKA to sign the desktop executable and NSIS installer and
-verify both signatures. Before certificate validation is complete, the same
-workflow publishes unsigned Windows artifacts after their launch smoke tests
-so releases remain available.
+Windows release builds use SSL.com eSigner CKA through Windows SignTool.
+The workflow verifies the publisher and timestamp on both the executable and
+installer before packaging and running the launch smoke tests. The Windows
+release job fails before uploading if signing setup or verification fails.
 
 ### Portable Windows ZIP
 
@@ -94,6 +93,14 @@ and then validates the strict signature, Gatekeeper assessment, and stapled
 notarization ticket before succeeding. The DMG is written under
 `apps/courier-desktop/src-tauri/target/release/bundle/dmg/`.
 
+## Enroll the Windows certificate in SSL.com eSigner
+
+1. Open the validated code-signing order in SSL.com. Under **eSigner Cloud
+   Signing Enrollment**, choose **OTP APP**, set the PIN, and click **Create OTP
+   and issue certificate**. [SSL.com eSigner enrollment guide](https://www.ssl.com/how-to/enroll-esigner-remote-document-ev-code-signing/)
+2. Save the automation TOTP secret for that enrollment in your credential
+   manager for GitHub Actions. [SSL.com automation guide](https://www.ssl.com/how-to/automate-esigner-ev-code-signing/)
+
 ## Configure GitHub secrets
 
 Create a GitHub Actions environment named `desktop-release`, add a required reviewer, and store these as environment secrets:
@@ -118,17 +125,26 @@ openssl base64 -A -in AuthKey_KEYID.p8 -out AuthKey_KEYID.p8.base64
 
 Copy each encoded file's contents into its corresponding GitHub secret. Never commit the `.p12`, `.p8`, their base64 encodings, or their passwords. Retain the source credentials in the organization's approved credential store; GitHub Secrets are a CI delivery mechanism, not the authoritative backup.
 
-Restrict creation of tags matching `courier-v*` with a repository ruleset. The protected `desktop-release` environment ensures a release reviewer must approve the jobs before the signing credentials become available.
+Restrict creation of tags matching `courier-v*` with a repository ruleset. With a required reviewer configured for `desktop-release`, GitHub requests approval before releasing signing credentials to a job.
 
 The workflow creates a temporary keychain on each macOS runner, imports the Developer ID identity, signs the application, submits it to Apple for notarization, staples the notarization ticket, and deletes the temporary keychain after the build.
 
-For Windows, set the `ESIGNER_MODE` environment variable to `PROD` in the same
-environment after the SSL.com certificate has completed validation and eSigner
-enrollment. Copy the automation TOTP secret displayed with the certificate's
-eSigner QR code into `ESIGNER_TOTP_SECRET`; do not use a one-time code. Until
-that secret is available, the Windows installer and portable executable remain
-unsigned. The workflow installs eSigner CKA only on the temporary Windows
-runner and does not retain its generated local key material.
+For Windows, set the `ESIGNER_MODE` configuration variable to `PROD` in the
+same environment. Set or replace the three `ESIGNER_*` secrets together if the
+existing values belong to an earlier enrollment. You can enter each value at
+the GitHub CLI prompt:
+
+```sh
+gh secret set ESIGNER_USERNAME --env desktop-release
+gh secret set ESIGNER_PASSWORD --env desktop-release
+gh secret set ESIGNER_TOTP_SECRET --env desktop-release
+```
+
+If CKA loads more than one signing certificate, set the optional environment
+variable `COURIER_WINDOWS_CERTIFICATE_THUMBPRINT` to the desired certificate's
+thumbprint and update it after certificate renewal. The Windows runner
+installs the SHA-256-pinned SSL.com CKA 1.1.3 ZIP. If SSL.com replaces that ZIP
+at its download URL, verify the new archive and update the pin in the workflow.
 
 ## Create a release
 
