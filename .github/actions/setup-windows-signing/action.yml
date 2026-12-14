@@ -1,0 +1,26 @@
+name: Set up SSL.com Windows signing
+description: Install the pinned SSL.com CodeSignTool and expose the Authenticode signing command
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+    - name: Verify and extract CodeSignTool
+      shell: pwsh
+      env:
+        SIGNING_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $toolDirectory = Join-Path $env:RUNNER_TEMP "ssl-com-codesigntool"
+        New-Item -ItemType Directory -Path $toolDirectory | Out-Null
+        $archive = Join-Path $toolDirectory "CodeSignTool.zip"
+        Invoke-WebRequest -Uri "https://www.ssl.com/download/codesigntool-for-linux-and-macos/" -OutFile $archive
+        $expectedHash = "ecdb16fb60c9be1145f450924b8b1e615bee08ac45180d5f66b47712a223a6ec"
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expectedHash) {
+          throw "The SSL.com CodeSignTool 1.3.3 archive did not match the pinned SHA-256."
+        }
+        Expand-Archive -LiteralPath $archive -DestinationPath $toolDirectory
+        $signer = (Resolve-Path -LiteralPath (Join-Path $env:SIGNING_ACTION_PATH "../../scripts/sign-windows.cjs")).Path
+        "COURIER_CODESIGNTOOL=$toolDirectory" >> $env:GITHUB_ENV
+        "WINDOWS_SIGNER=$($signer.Replace('\', '/'))" >> $env:GITHUB_ENV

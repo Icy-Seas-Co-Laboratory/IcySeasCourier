@@ -5,6 +5,7 @@ const { basename, join, resolve } = require('node:path');
 
 const input = resolve(process.argv[2]);
 const toolDirectory = process.env.COURIER_CODESIGNTOOL;
+const captureInput = process.env.WINDOWS_SIGN_CAPTURE_INPUT;
 const output = mkdtempSync(join(tmpdir(), 'courier-signed-'));
 try {
   const result = spawnSync('java', [
@@ -22,6 +23,11 @@ try {
     throw new Error(`SSL.com CodeSignTool exited with status ${result.status}.`);
   }
   copyFileSync(join(output, basename(input)), input);
+  // Tauri restores the unsigned main executable after building the installer.
+  // Consumers that compare the installed executable can retain the exact signed copy.
+  if (captureInput && resolve(captureInput).toLowerCase() === input.toLowerCase()) {
+    copyFileSync(input, process.env.WINDOWS_SIGN_CAPTURE_OUTPUT);
+  }
   console.log(`Signed ${basename(input)} with SSL.com CodeSignTool.`);
 } finally {
   rmSync(output, { recursive: true, force: true });
