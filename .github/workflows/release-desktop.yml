@@ -3,29 +3,42 @@ name: Release Courier Desktop
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published Courier release tag to rebuild for Intel macOS
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: courier-desktop-release-${{ github.event.release.id }}
+  group: courier-desktop-release-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   validate-version:
     name: Validate release version
     runs-on: ubuntu-22.04
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      platforms: ${{ steps.release.outputs.platforms }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - name: Match the tag and application versions
+        id: release
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           package_version="$(node -p "require('./apps/courier-desktop/package.json').version")"
@@ -39,6 +52,25 @@ jobs:
             echo "Release tag must be ${expected_tag}; received ${RELEASE_TAG}." >&2
             exit 1
           fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "Dispatch Intel macOS recovery from the default branch." >&2
+            exit 1
+          fi
+          release="$(gh release view "$RELEASE_TAG" --json databaseId,isPrerelease,isDraft,tagName)"
+          jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and .isDraft == false' <<< "$release" > /dev/null
+          jq -r '"release_id=\(.databaseId)\nprerelease=\(.isPrerelease)"' <<< "$release" >> "$GITHUB_OUTPUT"
+
+          platforms="$(jq -c --arg event "$GITHUB_EVENT_NAME" '
+            if $event == "workflow_dispatch" then [.[] | select(.rust_target == "x86_64-apple-darwin")] else . end
+          ' <<'JSON'
+          [
+            {"label":"macOS Apple Silicon","runner":"macos-latest","rust_target":"aarch64-apple-darwin","tauri_args":"--target aarch64-apple-darwin --bundles dmg"},
+            {"label":"macOS Intel","runner":"macos-15-intel","rust_target":"x86_64-apple-darwin","tauri_args":"--target x86_64-apple-darwin --bundles dmg"},
+            {"label":"Linux x64","runner":"ubuntu-22.04","rust_target":"x86_64-unknown-linux-gnu","tauri_args":"--target x86_64-unknown-linux-gnu --bundles appimage"}
+          ]
+          JSON
+          )"
+          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.label }}
@@ -48,24 +80,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: macOS Apple Silicon
-            runner: macos-latest
-            rust_target: aarch64-apple-darwin
-            tauri_args: --target aarch64-apple-darwin --bundles dmg
-          - label: macOS Intel
-            runner: macos-latest
-            rust_target: x86_64-apple-darwin
-            tauri_args: --target x86_64-apple-darwin --bundles dmg
-          - label: Linux x64
-            runner: ubuntu-22.04
-            rust_target: x86_64-unknown-linux-gnu
-            tauri_args: --target x86_64-unknown-linux-gnu --bundles appimage
+        include: ${{ fromJSON(needs.validate-version.outputs.platforms) }}
 
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
 
       - name: Install Linux bundle dependencies
         if: runner.os == 'Linux'
@@ -156,9 +176,9 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         with:
           projectPath: apps/courier-desktop
-          releaseId: ${{ github.event.release.id }}
+          releaseId: ${{ needs.validate-version.outputs.release_id }}
           releaseDraft: false
-          prerelease: ${{ github.event.release.prerelease }}
+          prerelease: ${{ needs.validate-version.outputs.prerelease }}
           args: ${{ matrix.tauri_args }}
 
       - name: Build and attach Linux release artifact
@@ -168,9 +188,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: apps/courier-desktop
-          releaseId: ${{ github.event.release.id }}
+          releaseId: ${{ needs.validate-version.outputs.release_id }}
           releaseDraft: false
-          prerelease: ${{ github.event.release.prerelease }}
+          prerelease: ${{ needs.validate-version.outputs.prerelease }}
           args: ${{ matrix.tauri_args }}
 
       - name: Remove the temporary signing keychain
@@ -183,6 +203,7 @@ jobs:
 
   build-windows:
     name: Build Windows x64
+    if: github.event_name == 'release'
     needs: validate-version
     uses: ./.github/workflows/release-windows.yml
     with:
