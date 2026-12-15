@@ -49,9 +49,15 @@ services:
       REGISTRY_S3_PUBLIC_ENDPOINT_URL: ${REGISTRY_S3_PUBLIC_ENDPOINT_URL:-http://127.0.0.1:8333}
       REGISTRY_S3_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-development}
       REGISTRY_S3_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-development}
+      REGISTRY_WORKING_COPIES_ENABLED: ${REGISTRY_WORKING_COPIES_ENABLED:-false}
+      REGISTRY_WORKING_COPY_ROOT: /exports/working-copies
       REGISTRY_HASH_ALGORITHM: ${REGISTRY_HASH_ALGORITHM:-sha256}
       REGISTRY_MAXIMUM_TRANSFER_FILES: ${REGISTRY_MAXIMUM_TRANSFER_FILES:-100000}
       REGISTRY_MAXIMUM_REQUEST_BODY_BYTES: ${REGISTRY_MAXIMUM_REQUEST_BODY_BYTES:-67108864}
+      REGISTRY_SSO_ENABLED: ${REGISTRY_SSO_ENABLED:-false}
+      REGISTRY_SSO_ISSUER: ${REGISTRY_SSO_ISSUER:-https://id.icyseascolab.io/realms/icyseas}
+      REGISTRY_SSO_CLIENT_ID: ${REGISTRY_SSO_CLIENT_ID:-courier-desktop}
+      REGISTRY_SSO_SESSION_LIFETIME_SECONDS: ${REGISTRY_SSO_SESSION_LIFETIME_SECONDS:-43200}
       REGISTRY_AUTHENTICATION_REQUESTS_PER_MINUTE: ${REGISTRY_AUTHENTICATION_REQUESTS_PER_MINUTE:-30}
       REGISTRY_ADMIN_REQUESTS_PER_MINUTE: ${REGISTRY_ADMIN_REQUESTS_PER_MINUTE:-120}
       REGISTRY_ADMIN_AUTHENTICATION_REQUESTS_PER_MINUTE: ${REGISTRY_ADMIN_AUTHENTICATION_REQUESTS_PER_MINUTE:-10}
@@ -116,6 +122,23 @@ services:
       data-registry:
         condition: service_healthy
     restart: unless-stopped
+    networks:
+      - courier-backend
+
+  copy-worker:
+    profiles: ["copies"]
+    image: icy-seas-data-registry:dev
+    command: ["python", "-m", "data_registry.copy_worker"]
+    environment:
+      <<: *registry-worker-environment
+      REGISTRY_WORKING_COPIES_ENABLED: ${REGISTRY_WORKING_COPIES_ENABLED:-false}
+      REGISTRY_WORKING_COPY_ROOT: /exports/working-copies
+    volumes:
+      - "${REGISTRY_EXPORT_PATH:-./exports}:/exports"
+    depends_on:
+      data-registry:
+        condition: service_healthy
+    restart: on-failure
     networks:
       - courier-backend
 

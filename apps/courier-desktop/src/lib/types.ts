@@ -56,3 +56,24 @@ export interface DownloadDataset {
   verified_at: string;
   hash_algorithm: "sha256" | "xxhash3" | "blake3";
 }
+
+export interface ServerDiscovery {
+  user: { id: string; display_name: string };
+  servers: { id: string; name: string; url: string }[];
+}
+
+export interface WorkspaceTransfer {
+  transfer_id: string;
+  project_id: string;
+  source_name: string;
+  status: string;
+  file_count: number;
+  original_bytes: number;
+  created_at: string | null;
+  verified_at: string | null;
+}
+
+export interface WorkspaceFolder {
+  entries: { name: string; kind: "folder" | "file"; size: number; modified_at: string | null }[];
+  total: number;
+}

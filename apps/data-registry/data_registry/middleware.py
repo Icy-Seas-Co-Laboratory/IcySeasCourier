@@ -125,7 +125,12 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             request._body = b"".join(chunks)  # Starlette replays this body to the route.
 
         rate_limited = False
-        if path in {"/api/v1/auth/invitations/exchange", "/api/v1/auth/sessions/refresh"}:
+        if path in {
+            "/api/v1/auth/invitations/exchange",
+            "/api/v1/auth/sessions/refresh",
+            "/api/v1/auth/sso/start",
+            "/api/v1/auth/sso/finish",
+        }:
             rate_limited = self.rate_limiter.limited(
                 "authentication", str(address), self.settings.authentication_requests_per_minute
             )

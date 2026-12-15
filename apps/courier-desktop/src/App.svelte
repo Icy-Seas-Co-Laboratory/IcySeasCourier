@@ -5,7 +5,8 @@
   import { confirm, open, save } from "@tauri-apps/plugin-dialog";
   import { onMount, tick } from "svelte";
   import { formatBytes, formatTimestamp, sourceName, statusLabel } from "./lib/format";
-  import type { DownloadDataset, RegistryAuthorization, RegistryProject, Transfer } from "./lib/types";
+  import WorkspaceBrowser from "./WorkspaceBrowser.svelte";
+  import type { DownloadDataset, RegistryAuthorization, RegistryProject, ServerDiscovery, Transfer } from "./lib/types";
 
   type Step = "home" | "invite" | "source" | "review" | "progress" | "transfers" | "downloads" | "download-progress" | "download-complete";
   interface DeviceAccessStatus {
@@ -82,8 +83,14 @@
   }
 
   const diagnosticsWindow = getCurrentWindow().label === "diagnostics";
-  let step: Step = "home";
+  let step: Step = "invite";
   let registryUrl = "https://courier.icyseascolab.io";
+  let ssoAvailable = false;
+  let connectionMode: "managed" | "manual" = "managed";
+  let discovery: ServerDiscovery | null = null;
+  let selectedServer = "";
+  let workspaceView: "list" | "tiles" | "hierarchy" = "list";
+  let ssoPurpose: "upload" | "download" = "download";
   let invitation = "";
   let projectId = "";
   let profileName: string | null = null;
@@ -367,8 +374,78 @@
   }
 
   function openInvitationEntry() {
+    if (busy || uploadCommandRunning || inventoryCommandRunning || downloadCommandRunning) return;
     error = "";
     step = "invite";
+  }
+
+  async function checkSsoAvailability(address: string) {
+    ssoAvailable = false;
+    if (!address) return;
+    try {
+      const available = await invoke<boolean>("sso_available", { registryUrl: address });
+      if (registryUrl.trim() === address) ssoAvailable = available;
+    } catch {
+      // An invitation can still be entered if optional SSO is unavailable.
+    }
+  }
+
+  async function discoverServers() {
+    error = "";
+    discovery = null;
+    selectedServer = "";
+    busy = true;
+    beginActivity("Icy Seas sign-in", "Complete sign-in in your system browser");
+    try {
+      discovery = await invoke<ServerDiscovery>("discover_servers");
+      selectedServer = discovery.servers[0]?.id ?? "";
+      activityDestination = "invite";
+      finishActivity("Signed in", discovery.servers.length
+        ? "Your Courier servers are ready to select"
+        : "No Courier servers have been assigned to your account");
+    } catch (reason) {
+      error = message(reason);
+      finishActivity("Could not load Courier servers", error, "warning");
+    } finally {
+      busy = false;
+    }
+  }
+
+  function completeConnection(result: RegistryAuthorization) {
+    downloadDestination = "";
+    downloadPaused = false;
+    downloadFailed = false;
+    applyAuthorization(result);
+    authorizationLocked = false;
+    step = "downloads";
+    activityDestination = step;
+    finishActivity("Connected to Courier", projects.length
+      ? `${projects.length} accessible ${projects.length === 1 ? "project" : "projects"}`
+      : "Ask this server’s administrator to grant project access");
+  }
+
+  async function signInSso() {
+    const managed = connectionMode === "managed";
+    const address = managed
+      ? discovery?.servers.find((server) => server.id === selectedServer)?.url
+      : registryUrl.trim();
+    if (!address) return;
+    error = "";
+    busy = true;
+    beginActivity("Connecting to server", "Your browser may ask you to confirm your Icy Seas account");
+    try {
+      const result = await invoke<RegistryAuthorization>("sign_in_sso", {
+        registryUrl: address,
+        purpose: ssoPurpose,
+        managed,
+      });
+      completeConnection(result);
+    } catch (reason) {
+      error = message(reason);
+      finishActivity("Sign-in failed", error, "warning");
+    } finally {
+      busy = false;
+    }
   }
 
   async function copyDiagnostics() {
@@ -410,6 +487,9 @@
       deviceAccess = await invoke<DeviceAccessStatus>("device_access_status");
       authorizationLocked = deviceAccess.hasStoredAuthorization && deviceAccess.authenticationRequired;
       if (deviceAccess.hasStoredAuthorization && !authorizationLocked) await restoreAuthorization();
+      if (step === "invite" && !busy && (authorization || authorizationLocked)) {
+        step = authorizationLocked ? "home" : "downloads";
+      }
     } catch (reason) {
       error = message(reason);
     }
@@ -424,6 +504,7 @@
       await invoke("authenticate_device");
       authorizationLocked = false;
       await restoreAuthorization();
+      if (authorization) step = "downloads";
       finishActivity("Saved access unlocked", "Courier can resume authorized project work");
     } catch (reason) {
       error = message(reason);
@@ -434,7 +515,7 @@
   }
 
   function continueAuthorizedWork() {
-    step = authorization?.purpose === "download" ? "downloads" : "source";
+    step = "downloads";
   }
 
   async function loadRegistryEndpoint() {
@@ -489,11 +570,11 @@
   async function acceptInvitation() {
     error = "";
     if (!registryUrl.trim()) {
-      error = "Enter the Registry address supplied by Icy Seas.";
+      error = "Enter your Courier server address.";
       return;
     }
     if (!invitation.trim()) {
-      error = "Enter the invitation supplied by Icy Seas.";
+      error = "Enter the invitation supplied by your server administrator.";
       return;
     }
     busy = true;
@@ -503,11 +584,8 @@
         registryUrl: registryUrl.trim(),
         invitationCode: invitation.trim(),
       });
-      applyAuthorization(authorization);
       invitation = "";
-      step = authorization.purpose === "download" ? "downloads" : "source";
-      activityDestination = step;
-      finishActivity("Courier authorized", `${projects.length} project ${projects.length === 1 ? "scope" : "scopes"} available`);
+      completeConnection(authorization);
     } catch (reason) {
       error = message(reason);
       finishActivity("Authorization failed", error, "warning");
@@ -517,6 +595,12 @@
   }
 
   function applyAuthorization(value: RegistryAuthorization) {
+    if (authorization && authorization.registryUrl !== value.registryUrl) {
+      selectedDownloadId = "";
+      downloadDestination = "";
+      downloadPaused = false;
+      downloadFailed = false;
+    }
     authorization = value;
     registryUrl = value.registryUrl;
     projects = value.projects.filter((project) => project.status === "active");
@@ -548,10 +632,10 @@
     }
   }
 
-  async function startDownload(dataset: DownloadDataset) {
+  async function startDownload(transferId: string) {
     const selected = await open({ directory: true, multiple: false, title: "Choose where to save this dataset" });
     if (typeof selected !== "string") return;
-    selectedDownloadId = dataset.transfer_id;
+    selectedDownloadId = transferId;
     activePortableDownload = portableDownload;
     downloadDestination = selected;
     downloadProgress = null;
@@ -618,20 +702,11 @@
     ].some((value) => value.toLocaleLowerCase().includes(query)));
   }
 
-  async function refreshDownloads() {
-    error = "";
-    busy = true;
-    try {
-      const currentAuthorization = await invoke<RegistryAuthorization | null>("current_authorization");
-      if (!currentAuthorization || currentAuthorization.purpose !== "download") {
-        throw new Error("Download authorization is no longer available; enter a new invitation.");
-      }
-      applyAuthorization(currentAuthorization);
-    } catch (reason) {
-      error = message(reason);
-    } finally {
-      busy = false;
-    }
+  async function refreshWorkspace() {
+    const current = await invoke<RegistryAuthorization | null>("current_authorization");
+    if (!current) throw new Error("Reconnect to refresh your project access.");
+    applyAuthorization(current);
+    return current;
   }
 
   function downloadPercent(): number {
@@ -980,11 +1055,11 @@
   </header>
 
   <main>
-    {#if step !== "home" && step !== "transfers" && step !== "invite"}
+    {#if step !== "home" && step !== "transfers" && step !== "invite" && step !== "downloads"}
       <nav class="steps" aria-label="Transfer setup progress">
-        <span class="done">1 <em>Invitation</em></span>
+        <span class="done">1 <em>Connection</em></span>
         <i></i>
-        <span class:active={step === "source" || step === "downloads"} class:done={step === "review" || step === "download-progress" || step === "download-complete"}>2 <em>{authorization?.purpose === "download" ? "Dataset" : "Source"}</em></span>
+        <span class:active={step === "source"} class:done={step === "review" || step === "download-progress" || step === "download-complete"}>2 <em>{authorization?.purpose === "download" ? "Dataset" : "Source"}</em></span>
         <i></i>
         <span class:active={step === "review" || step === "progress" || step === "download-progress" || step === "download-complete"}>3 <em>{authorization?.purpose === "download" ? "Retrieve" : step === "progress" ? "Transfer" : "Review"}</em></span>
       </nav>
@@ -1021,9 +1096,9 @@
             <div class="access-card">
               <span class="access-dot" aria-hidden="true"></span>
               <div><strong>{authorization.purpose === "download" ? "Project retrieval ready" : "Project upload ready"}</strong><small>{projects.map((project) => project.name).join(" · ")}</small>{#if authorization.user}<small>{authorization.user.display_name} · {authorization.user.id}</small>{/if}</div>
-              <button class="primary" onclick={continueAuthorizedWork}>{authorization.purpose === "download" ? "Browse datasets" : "Add dataset"}</button>
+              <button class="primary" onclick={continueAuthorizedWork}>Browse projects</button>
               {#if authorization.user}<button class="secondary" onclick={() => { profileName = authorization?.user?.display_name ?? null; }}>Edit display name</button>{/if}
-              <button class="secondary" onclick={openInvitationEntry}>Enter another invitation</button>
+              <button class="secondary" onclick={openInvitationEntry}>Switch server or access</button>
             </div>
             {#if profileName !== null}
               <form class="access-card" onsubmit={(event) => { event.preventDefault(); void saveDisplayName(); }}>
@@ -1036,8 +1111,8 @@
           {:else}
             <div class="access-card new-user">
               <span class="access-icon" aria-hidden="true">→</span>
-              <div><strong>Connect this device</strong><small>Use an invitation from Icy Seas to access the correct project and delivery direction.</small></div>
-              <button class="primary" onclick={openInvitationEntry}>Enter invitation code</button>
+              <div><strong>Connect this device</strong><small>Sign in with Icy Seas or use access information from your server administrator.</small></div>
+              <button class="primary" onclick={openInvitationEntry}>Connect to Courier</button>
             </div>
           {/if}
         </div>
@@ -1064,51 +1139,80 @@
             <p class="eyebrow">How Courier works</p>
             <h2>Three clear stages</h2>
             <ol>
-              <li><span>1</span><div><strong>Connect</strong><small>An invitation limits access to the intended project.</small></div></li>
+              <li><span>1</span><div><strong>Connect</strong><small>Sign in with Icy Seas or connect to a server manually.</small></div></li>
               <li><span>2</span><div><strong>Choose</strong><small>Add a source dataset or select a verified dataset to retrieve.</small></div></li>
               <li><span>3</span><div><strong>Transfer</strong><small>Follow live progress; pause and resume without restarting.</small></div></li>
             </ol>
-            {#if authorization}<button class="secondary" onclick={openInvitationEntry}>Use another invitation</button>{/if}
+            {#if authorization}<button class="secondary" onclick={openInvitationEntry}>Switch server or access</button>{/if}
           </aside>
         </div>
       </section>
     {:else if step === "invite"}
-      <section class="panel compact">
-        <p class="eyebrow">Secure data delivery</p>
-        <h1>{authorization ? "Enter a new invitation code" : "Connect with an invitation"}</h1>
-        <p class="lede">{authorization ? "Use a different invitation to switch the project or change between upload and retrieval access." : "Your invitation determines the project and whether this device may upload or retrieve datasets."}</p>
-        <label for="registry-url">Registry address</label>
-        <input id="registry-url" type="url" bind:value={registryUrl} placeholder="https://courier.example.org" autocomplete="url" autocapitalize="none" spellcheck="false" />
-        <p class="hint">Use the HTTPS address supplied with your beta invitation. Local development may use localhost.</p>
-        <label for="invitation">Invitation code</label>
-        <input id="invitation" bind:value={invitation} placeholder="ISC-A7F4-KQ92-XT81" autocomplete="off" onkeydown={(event) => event.key === "Enter" && void acceptInvitation()} />
-        <p class="hint">The code determines whether this device may upload or download, and which projects it can access.</p>
-        <button class="primary" disabled={busy} onclick={acceptInvitation}>{busy ? "Authorizing…" : "Continue"}</button>
-      </section>
-    {:else if step === "downloads"}
-      <section class="panel wide">
-        <div class="section-heading"><div><p class="eyebrow">Project delivery</p><h1>Choose a dataset to retrieve</h1></div><button class="secondary small" disabled={busy} onclick={refreshDownloads}>{busy ? "Refreshing…" : "Refresh datasets"}</button></div>
-        {#if authorization}<div class="session-banner"><i></i><span><strong>Read-only project access</strong><small>{projects.map((project) => project.name).join(" · ")} · only completed, verified datasets are shown</small></span></div>{/if}
-        {#if downloads.length === 0}
-          <div class="empty">No verified datasets are currently available in the authorized project. Use Refresh datasets after a transfer has completed verification.</div>
+      <section class="panel compact connection-panel">
+        <h1>Connect to Courier</h1>
+        <div class="connection-options" role="group" aria-label="Connection method">
+          <button class="secondary" aria-pressed={connectionMode === "managed"} disabled={busy}
+            onclick={() => { connectionMode = "managed"; error = ""; }}>Icy Seas account</button>
+          <button class="secondary" aria-pressed={connectionMode === "manual"} disabled={busy}
+            onclick={() => { connectionMode = "manual"; error = ""; void checkSsoAvailability(registryUrl.trim()); }}>Manual connection</button>
+        </div>
+        {#if connectionMode === "managed"}
+          {#if discovery}
+            <div class="session-banner"><i></i><span><strong>{discovery.user.display_name}</strong><small>Directory account · {discovery.user.id}</small></span></div>
+            {#if discovery.servers.length}
+              <label for="courier-server">Courier server</label>
+              <select id="courier-server" bind:value={selectedServer} disabled={busy}>
+                {#each discovery.servers as server (server.id)}
+                  <option value={server.id}>{server.name} · {server.url}</option>
+                {/each}
+              </select>
+            {:else}
+              <p class="notice info">No Courier servers are assigned to your account. Share the directory account ID with your administrator, then refresh the server list.</p>
+            {/if}
+          {:else}
+            <p class="lede">Use your Icy Seas account to find the Courier servers assigned to you.</p>
+          {/if}
         {:else}
-          <label class="preference-toggle"><input type="checkbox" bind:checked={portableDownload} disabled={busy} /><span><strong>Save as a portable dataset folder</strong><small>Include a verified inventory and provenance.</small></span></label>
-          <div class="download-list">
-            {#each downloads as dataset}
-              <article class="download-card">
-                <div><span class="eyebrow">{dataset.project_short_name ?? dataset.project_id ?? dataset.project_code}</span><h2>{dataset.source_name}</h2><p>{dataset.file_count.toLocaleString()} files · verified {formatTimestamp(dataset.verified_at)} · {dataset.hash_algorithm.toUpperCase()}</p></div>
-                <div class="download-size"><strong>{formatBytes(dataset.original_bytes)}</strong><small>{dataset.transport_bytes === null ? "Packaged size unavailable" : `${formatBytes(dataset.transport_bytes)} to transfer`}</small></div>
-                {#if dataset.transfer_id === selectedDownloadId && downloadDestination && downloadPaused}
-                  <button class="primary" disabled={busy} onclick={() => { step = "download-progress"; void runDownload(); }}>{downloadFailed ? "Retry download" : "Resume download"}</button>
-                {:else}
-                  <button class="primary" disabled={busy} onclick={() => startDownload(dataset)}>Choose destination</button>
-                {/if}
-              </article>
-            {/each}
-          </div>
+          <p class="lede">Connect to an independent Courier server, including a server on your local network.</p>
+          <label for="registry-url">Courier server address</label>
+          <input id="registry-url" bind:value={registryUrl} disabled={busy}
+            oninput={() => { ssoAvailable = false; }} onchange={() => checkSsoAvailability(registryUrl.trim())}
+            placeholder="192.168.0.7:100" autocomplete="url" autocapitalize="none" spellcheck="false" />
+          <p class="hint">Addresses without a scheme use HTTPS. Use the address and invitation supplied by your server administrator.</p>
+          <form onsubmit={(event) => { event.preventDefault(); void acceptInvitation(); }}>
+            <label for="invitation">Invitation code</label>
+            <input id="invitation" type="password" bind:value={invitation} disabled={busy} required autocomplete="off" />
+            <button class="primary" disabled={busy || !registryUrl.trim() || !invitation.trim()}>Connect with invitation</button>
+          </form>
         {/if}
-        <div class="actions"><button class="secondary" onclick={goHome}>Back home</button><button class="secondary" onclick={() => (step = "invite")}>Use another invitation</button></div>
+        {#if (connectionMode === "managed" && discovery?.servers.length) || (connectionMode === "manual" && ssoAvailable)}
+          <label for="sso-purpose">Project access</label>
+          <select id="sso-purpose" bind:value={ssoPurpose} disabled={busy}>
+            <option value="download">Browse and retrieve datasets</option>
+            <option value="upload">Send datasets and browse my transfers</option>
+          </select>
+        {/if}
+        <div class="actions split">
+          <button class="secondary" disabled={busy} onclick={goHome}>Back to home</button>
+          {#if connectionMode === "managed"}
+            {#if discovery?.servers.length}
+              <button class="secondary" disabled={busy} onclick={discoverServers}>Refresh servers</button>
+              <button class="primary" disabled={busy || !selectedServer} onclick={signInSso}>Connect to server</button>
+            {:else}
+              <button class="primary" disabled={busy} onclick={discoverServers}>{discovery ? "Refresh servers" : "Sign in with Icy Seas"}</button>
+            {/if}
+          {:else if ssoAvailable}
+            <button class="secondary" disabled={busy} onclick={signInSso}>Sign in with this server’s SSO</button>
+          {/if}
+        </div>
       </section>
+    {:else if step === "downloads" && authorization}
+      <WorkspaceBrowser {authorization} bind:view={workspaceView} {busy}
+        onRefresh={refreshWorkspace} onConnect={openInvitationEntry}
+        onUpload={(project) => { projectId = project; step = "source"; }}
+        onDownload={startDownload} bind:portableDownload
+        pausedTransferId={downloadDestination && downloadPaused ? selectedDownloadId : ""}
+        onResume={() => { step = "download-progress"; void runDownload(); }} />
     {:else if step === "download-progress"}
       <section class="panel">
         <p class="eyebrow centered">{downloadPaused ? (downloadFailed ? "Retrieval interrupted" : "Retrieval paused") : "Secure project retrieval"}</p>
@@ -1260,7 +1364,7 @@
       </section>
     {:else if step === "transfers"}
       <section class="panel wide">
-        <div class="section-heading"><div><p class="eyebrow">Local state</p><h1>Transfers</h1></div><div class="heading-actions"><button class="secondary small" onclick={goHome}>Home</button>{#if authorization}<button class="secondary small" onclick={openInvitationEntry}>Enter a new invitation code</button>{/if}<button class="secondary small" disabled={refreshingTransfers} onclick={refreshActiveTransfers}>{refreshingTransfers ? "Refreshing…" : "Refresh status"}</button><button class="primary small" onclick={() => (step = authorization ? (authorization.purpose === "download" ? "downloads" : "source") : "invite")}>{authorization?.purpose === "download" ? "Browse datasets" : authorization ? "Add dataset" : "Enter invitation code"}</button></div></div>
+        <div class="section-heading"><div><p class="eyebrow">Local state</p><h1>Transfers</h1></div><div class="heading-actions"><button class="secondary small" onclick={goHome}>Home</button>{#if authorization}<button class="secondary small" onclick={openInvitationEntry}>Switch server or access</button>{/if}<button class="secondary small" disabled={refreshingTransfers} onclick={refreshActiveTransfers}>{refreshingTransfers ? "Refreshing…" : "Refresh status"}</button><button class="primary small" onclick={() => (step = authorization ? (authorization.purpose === "download" ? "downloads" : "source") : "invite")}>{authorization?.purpose === "download" ? "Browse datasets" : authorization ? "Add dataset" : "Connect to Courier"}</button></div></div>
         {#if incompleteTransferCount() > 0 || transferCount("inventorying") > 0 || transferCount("complete") > 0}
           <div class="cleanup-bar">
             <span>Manage local records</span>

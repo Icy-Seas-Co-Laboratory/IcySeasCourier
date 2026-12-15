@@ -45,6 +45,7 @@ function lockConsole(message = "") {
   $("#logs-entries").replaceChildren();
   $("#project-body").replaceChildren();
   state.browser = null; state.project = ""; state.logTransfer = "";
+  document.dispatchEvent(new Event("courier-console-locked"));
   $("#admin-key").value = "";
   $("#totp-code").value = "";
   $("#console").hidden = true;
@@ -124,6 +125,7 @@ async function loadAll() {
   Object.assign(state, { overview, projects, invitations, transfers, audit });
   renderAll();
   if ($("#project-dialog").open && state.project) await showProject(state.project, false);
+  if ($("#view-copies").classList.contains("active")) document.dispatchEvent(new Event("courier-copies-refresh"));
   $("#last-refresh").textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 }
 
@@ -212,7 +214,8 @@ function auditTable(items) {
 function showView(name) {
   $$(".view").forEach((item) => item.classList.toggle("active", item.id === `view-${name}`));
   $$('nav button[data-view]').forEach((item) => item.classList.toggle("active", item.dataset.view === name));
-  $("#view-title").textContent = ({ overview: "Overview", transfers: "Transfers", invitations: "Invitations", projects: "Projects", audit: "Audit log" })[name];
+  if (name === "copies") document.dispatchEvent(new Event("courier-copies-refresh"));
+  $("#view-title").textContent = ({ overview: "Overview", transfers: "Transfers", invitations: "Invitations", projects: "Projects", copies: "Server copies", audit: "Audit log" })[name];
 }
 
 async function showTransfer(id) {
@@ -220,10 +223,11 @@ async function showTransfer(id) {
     const item = await api(`/transfers/${encodeURIComponent(id)}`);
     $("#detail-title").textContent = item.source_name;
     const retry = item.status === "failed" ? `<button type="button" class="secondary danger" data-retry="${escapeHtml(item.transfer_id)}">Retry verification</button>` : "";
+    const copy = item.status === "complete" ? `<button type="button" class="secondary" data-make-copy="${escapeHtml(item.transfer_id)}" data-copy-name="${escapeHtml(item.source_name)}">Make server copy</button>` : "";
     const download = item.status === "complete" ? `<button type="button" class="primary" data-open-retrieval="${escapeHtml(item.transfer_id)}" data-source-name="${escapeHtml(item.source_name)}">Retrieve on another machine</button><button type="button" class="secondary" data-retrieve-transfer="${escapeHtml(item.transfer_id)}" data-source-name="${escapeHtml(item.source_name)}">Download in browser</button><button type="button" class="secondary" data-download="${escapeHtml(item.transfer_id)}">Server / raw S3 commands</button>` : "";
     const remove = `<button type="button" class="secondary danger" data-delete-transfer="${escapeHtml(item.transfer_id)}">${item.status === "complete" ? "Delete completed transfer" : "Purge incomplete transfer"}</button>`;
     const savings = item.transport_bytes === null || item.original_bytes === 0 ? "—" : `${((1 - item.transport_bytes / item.original_bytes) * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
-    $("#detail-body").innerHTML = `<div class="detail-grid"><div><span>Registry ID</span><strong>${escapeHtml(item.transfer_id)}</strong></div><div><span>Project</span><strong>${escapeHtml(item.project_short_name ?? item.project_code)}</strong></div><div><span>Status</span><strong>${badge(item.status)}</strong></div><div><span>Digest policy</span><strong>${escapeHtml(item.hash_algorithm.toUpperCase())}</strong></div><div><span>Original data</span><strong>${bytes(item.original_bytes)}</strong></div><div><span>Packaged data</span><strong>${item.transport_bytes === null ? "Pending" : bytes(item.transport_bytes)}</strong></div><div><span>Size reduction</span><strong>${savings}</strong></div><div><span>Files</span><strong>${item.file_count.toLocaleString()}</strong></div><div><span>Attempts</span><strong>${item.verification_attempt_count}</strong></div><div><span>Verified</span><strong>${when(item.verified_at)}</strong></div></div>${item.verification_error ? `<div class="error">${escapeHtml(item.verification_error)}</div>` : ""}<div class="evidence"><span>Canonical manifest SHA-256</span><code>${escapeHtml(item.manifest_sha256 || "Not submitted")}</code></div><div id="download-plan"></div><h3>File verification evidence</h3><div class="table-card">${fileTable(item.files)}</div><div class="dialog-actions"><button type="button" class="secondary" data-logs="${escapeHtml(item.transfer_id)}">Transfer logs</button><button type="button" class="secondary" data-browse-project="${escapeHtml(item.project_id)}" data-browse-transfer="${escapeHtml(item.transfer_id)}">Browse files</button>${retry}${download}${remove}</div><p id="detail-download-status" role="status"></p>`;
+    $("#detail-body").innerHTML = `<div class="detail-grid"><div><span>Registry ID</span><strong>${escapeHtml(item.transfer_id)}</strong></div><div><span>Project</span><strong>${escapeHtml(item.project_short_name ?? item.project_code)}</strong></div><div><span>Status</span><strong>${badge(item.status)}</strong></div><div><span>Digest policy</span><strong>${escapeHtml(item.hash_algorithm.toUpperCase())}</strong></div><div><span>Original data</span><strong>${bytes(item.original_bytes)}</strong></div><div><span>Packaged data</span><strong>${item.transport_bytes === null ? "Pending" : bytes(item.transport_bytes)}</strong></div><div><span>Size reduction</span><strong>${savings}</strong></div><div><span>Files</span><strong>${item.file_count.toLocaleString()}</strong></div><div><span>Attempts</span><strong>${item.verification_attempt_count}</strong></div><div><span>Verified</span><strong>${when(item.verified_at)}</strong></div></div>${item.verification_error ? `<div class="error">${escapeHtml(item.verification_error)}</div>` : ""}<div class="evidence"><span>Canonical manifest SHA-256</span><code>${escapeHtml(item.manifest_sha256 || "Not submitted")}</code></div><div id="download-plan"></div><h3>File verification evidence</h3><div class="table-card">${fileTable(item.files)}</div><div class="dialog-actions"><button type="button" class="secondary" data-logs="${escapeHtml(item.transfer_id)}">Transfer logs</button><button type="button" class="secondary" data-browse-project="${escapeHtml(item.project_id)}" data-browse-transfer="${escapeHtml(item.transfer_id)}">Browse files</button>${retry}${copy}${download}${remove}</div><p id="detail-download-status" role="status"></p>`;
     $("#detail-dialog").showModal();
   } catch (error) { setError(error.message); }
 }

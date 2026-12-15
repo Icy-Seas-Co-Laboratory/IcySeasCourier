@@ -34,6 +34,7 @@ from .models import (
     TransportPart,
     UploadInvitation,
     User,
+    WorkingCopy,
 )
 from .schemas import (
     AdminAuthenticationRequest,
@@ -122,7 +123,12 @@ def owned_transfer(database: Database, identity: CourierIdentity, transfer_id: s
     transfer = database.scalar(select(Transfer).where(Transfer.public_id == transfer_id))
     if transfer is None:
         raise HTTPException(status_code=404, detail="transfer not found")
-    if transfer.client_session_id != identity.id:
+    if identity.invitation.sso_purpose is not None:
+        if transfer.invitation_id != identity.invitation_id or not any(
+            project.id == transfer.project_id for project in identity.invitation.accessible_projects
+        ):
+            raise HTTPException(status_code=403, detail="transfer outside SSO project grant")
+    elif transfer.client_session_id != identity.id:
         raise HTTPException(status_code=403, detail="transfer belongs to another session")
     return transfer
 
@@ -405,7 +411,11 @@ def admin_overview(
         active_invitations=database.scalar(
             select(func.count())
             .select_from(UploadInvitation)
-            .where(UploadInvitation.revoked_at.is_(None), UploadInvitation.expires_at > now)
+            .where(
+                UploadInvitation.sso_purpose.is_(None),
+                UploadInvitation.revoked_at.is_(None),
+                UploadInvitation.expires_at > now,
+            )
         )
         or 0,
         total_transfers=sum(statuses.values()),
@@ -449,7 +459,9 @@ def list_invitations(
     database: Database, settings: Configuration, _: AdminActor
 ) -> list[AdminInvitationResponse]:
     invitations = database.scalars(
-        select(UploadInvitation).order_by(UploadInvitation.created_at.desc())
+        select(UploadInvitation)
+        .where(UploadInvitation.sso_purpose.is_(None))
+        .order_by(UploadInvitation.created_at.desc())
     ).all()
     return [invitation_detail(item, settings) for item in invitations]
 
@@ -459,7 +471,7 @@ def get_invitation(
     invitation_id: uuid.UUID, database: Database, settings: Configuration, _: AdminActor
 ) -> AdminInvitationResponse:
     invitation = database.get(UploadInvitation, invitation_id)
-    if invitation is None:
+    if invitation is None or invitation.sso_purpose is not None:
         raise HTTPException(status_code=404, detail="invitation not found")
     return invitation_detail(invitation, settings)
 
@@ -492,7 +504,7 @@ def update_invitation(
     invitation = database.scalar(
         select(UploadInvitation).where(UploadInvitation.id == invitation_id).with_for_update()
     )
-    if invitation is None:
+    if invitation is None or invitation.sso_purpose is not None:
         raise HTTPException(status_code=404, detail="invitation not found")
     if invitation.revoked_at is not None:
         raise HTTPException(status_code=409, detail="revoked invitations cannot be edited")
@@ -737,6 +749,10 @@ def delete_transfer(
     if transfer is None:
         raise HTTPException(status_code=404, detail="transfer not found")
 
+    if database.scalar(
+        select(WorkingCopy.id).where(WorkingCopy.transfer_id == transfer.id).limit(1)
+    ):
+        raise HTTPException(409, "The transfer is retained as a working-copy source")
     if (
         database.scalar(
             select(DatasetPublication.transfer_id)
@@ -846,7 +862,7 @@ def revoke_invitation(
     actor: AdminActor,
 ) -> Response:
     invitation = database.get(UploadInvitation, invitation_id)
-    if invitation is None:
+    if invitation is None or invitation.sso_purpose is not None:
         raise HTTPException(status_code=404, detail="invitation not found")
     if invitation.revoked_at is None:
         invitation.revoked_at = datetime.now(UTC)
@@ -874,7 +890,12 @@ def exchange_invitation(
     expires_at = invitation.expires_at if invitation is not None else now
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
-    if invitation is None or invitation.revoked_at is not None or expires_at <= now:
+    if (
+        invitation is None
+        or invitation.sso_purpose is not None
+        or invitation.revoked_at is not None
+        or expires_at <= now
+    ):
         raise HTTPException(status_code=401, detail="invitation expired or invalid")
     if invitation.user is not None and not invitation.user.active:
         raise HTTPException(status_code=401, detail="invitation expired or invalid")
@@ -931,6 +952,14 @@ def refresh_session(
         or courier_session.revoked_at is not None
         or courier_session.invitation.revoked_at is not None
         or (
+            courier_session.invitation.sso_purpose is not None
+            and (
+                not settings.sso_enabled
+                or courier_session.invitation.user is None
+                or courier_session.invitation.user.oidc_issuer != settings.sso_issuer
+            )
+        )
+        or (
             courier_session.invitation.user is not None
             and not courier_session.invitation.user.active
         )
@@ -943,7 +972,13 @@ def refresh_session(
     courier_session.token_hash = hash_token(raw_token, settings)
     courier_session.refresh_token_hash = hash_token(raw_refresh_token, settings)
     courier_session.expires_at = now + timedelta(seconds=settings.session_lifetime_seconds)
-    courier_session.refresh_expires_at = now + timedelta(seconds=settings.refresh_lifetime_seconds)
+    if courier_session.invitation.sso_purpose is None:
+        courier_session.refresh_expires_at = now + timedelta(
+            seconds=settings.refresh_lifetime_seconds
+        )
+    else:
+        courier_session.refresh_expires_at = refresh_expires_at
+        courier_session.expires_at = min(courier_session.expires_at, refresh_expires_at)
     record_event(
         database,
         actor=courier_session.actor,
@@ -959,7 +994,7 @@ def refresh_session(
         refresh_expires_at=courier_session.refresh_expires_at,
         projects=[
             ProjectResponse.model_validate(project)
-            for project in courier_session.invitation.projects
+            for project in courier_session.invitation.accessible_projects
         ],
         purpose=courier_session.invitation.purpose,
         user=courier_session.invitation.user,
@@ -970,7 +1005,8 @@ def refresh_session(
 def session_authorization(identity: CourierIdentity) -> SessionAuthorization:
     return SessionAuthorization(
         projects=[
-            ProjectResponse.model_validate(project) for project in identity.invitation.projects
+            ProjectResponse.model_validate(project)
+            for project in identity.invitation.accessible_projects
         ],
         purpose=identity.invitation.purpose,
         user=identity.invitation.user,
@@ -1023,7 +1059,7 @@ def downloadable_dataset(transfer: Transfer) -> DownloadDatasetSummary:
 def require_download_invitation(identity: CourierIdentity) -> set[uuid.UUID]:
     if identity.invitation.purpose != "download":
         raise HTTPException(status_code=403, detail="invitation does not allow downloads")
-    return {project.id for project in identity.invitation.projects}
+    return {project.id for project in identity.invitation.accessible_projects}
 
 
 @admin.get("/transfers/{transfer_id}/publication", response_model=list[DatasetPublicationStatus])
@@ -1277,11 +1313,21 @@ def create_transfer(
         raise HTTPException(status_code=403, detail="download invitations are read-only")
     if payload.file_count > settings.maximum_transfer_files:
         raise HTTPException(status_code=413, detail="transfer exceeds Registry file-count limit")
+    if identity.invitation.sso_purpose is not None:
+        database.scalar(
+            select(UploadInvitation.id)
+            .where(UploadInvitation.id == identity.invitation_id)
+            .with_for_update()
+        )
+        database.expire(identity.invitation, ["projects"])
+        owner = Transfer.invitation_id == identity.invitation_id
+    else:
+        owner = Transfer.client_session_id == identity.id
     selector = payload.project_id or payload.project_code
     project = next(
         (
             candidate
-            for candidate in identity.invitation.projects
+            for candidate in identity.invitation.accessible_projects
             if (candidate.public_id if payload.project_id else candidate.project_code) == selector
         ),
         None,
@@ -1295,7 +1341,7 @@ def create_transfer(
         raise HTTPException(status_code=413, detail="transfer exceeds invitation size limit")
     existing = database.scalar(
         select(Transfer).where(
-            Transfer.client_session_id == identity.id,
+            owner,
             Transfer.idempotency_key == payload.idempotency_key,
         )
     )

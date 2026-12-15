@@ -43,6 +43,7 @@
         <button data-view="transfers">Transfers</button>
         <button data-view="invitations">Invitations</button>
         <button data-view="projects">Projects</button>
+        <button data-view="copies">Server copies</button>
         <button data-view="audit">Audit log</button>
       </nav>
       <div class="aside-foot"><span class="health-dot"></span><span id="health-label">Registry connected</span><button id="logout">Lock</button></div>
@@ -75,6 +76,19 @@
         <div id="project-grid" class="project-grid"></div>
       </section>
 
+      <section id="view-copies" class="view">
+        <div class="section-intro"><div><h2>Server working copies</h2><p>Manage files on this Registry’s local storage.</p></div></div>
+        <div id="copies-disabled" class="empty" hidden>Server working copies are disabled on this Registry.</div>
+        <div id="copies-management" hidden>
+          <div class="toolbar">
+            <button id="merge-copies" class="primary" disabled>Merge selected copies</button>
+            <label><input id="show-removed-copies" type="checkbox"> Show removed copies</label>
+          </div>
+          <article class="card table-card"><div id="copies-table"></div></article>
+          <p id="copies-status" role="status"></p>
+        </div>
+      </section>
+
       <section id="view-audit" class="view"><article class="card table-card"><div id="audit-table"></div></article></section>
     </main>
   </div>
@@ -84,6 +98,17 @@
   <dialog id="project-dialog" class="detail-dialog"><div class="dialog-content"><div class="dialog-head"><h2 id="project-title"></h2><button type="button" data-close-dialog="project-dialog" aria-label="Close">×</button></div><div id="project-body"></div></div></dialog>
   <dialog id="retrieval-dialog" class="detail-dialog"><div class="dialog-content"><div class="dialog-head"><div><p class="eyebrow">Verified dataset retrieval</p><h2 id="retrieval-title"></h2></div><button type="button" data-close-dialog="retrieval-dialog" aria-label="Close">×</button></div><p class="sub">Run this command on the destination machine with the Courier CLI installed. It asks for a read-only download invitation, fetches directly from S3, reconstructs the files, and checks their manifest digests before publishing the destination.</p><div class="fields"><div class="field"><label for="retrieval-registry">Registry HTTPS address</label><input id="retrieval-registry" type="url" placeholder="https://courier.example.org"></div><div class="field"><label for="retrieval-destination">New destination directory on that machine</label><input id="retrieval-destination" type="text" placeholder="/srv/datasets/dataset-name"></div></div><div class="evidence"><span>Run on destination machine (Bash)</span><pre id="retrieval-command" class="command-block"></pre><button type="button" id="copy-retrieval-command" class="secondary">Copy command</button></div><p class="sub">Build the CLI on the destination machine (or for its OS and architecture) with <code>cargo build --release -p courier-cli</code>; put <code>target/release/courier</code> on its PATH. The Registry and its S3 URL must both be reachable from that machine.</p></div></dialog>
   <dialog id="browser-dialog" class="detail-dialog"><div class="dialog-content"><div class="dialog-head"><h2>Project file browser</h2><button type="button" data-close-dialog="browser-dialog" aria-label="Close">×</button></div><p class="sub">Files become available after their transport object uploads. Every download checks its manifest size and digest. Verification badges report independent Registry verification. Select files or folders to download them with their original paths.</p><div class="toolbar"><select id="browser-transfer" aria-label="Transfer"></select><button type="button" id="browser-up" class="secondary">Up</button><button type="button" id="browser-refresh" class="secondary">Refresh</button><button type="button" id="browser-transfer-download" class="secondary" disabled>Download entire transfer</button></div><p id="browser-path"></p><div id="browser-entries" class="table-card"></div><div class="dialog-actions"><button type="button" id="browser-prev" class="secondary">Previous</button><span id="browser-page"></span><button type="button" id="browser-next" class="secondary">Next</button><button type="button" id="browser-download" class="primary">Download selected</button></div><p id="browser-status" role="status"></p></div></dialog>
+  <dialog id="copy-files-dialog" class="detail-dialog">
+    <div class="dialog-content">
+      <div class="dialog-head"><h2 id="copy-files-title">Working copy files</h2><button type="button" data-close-dialog="copy-files-dialog" aria-label="Close">×</button></div>
+      <p id="copy-files-id" class="sub"></p>
+      <p id="copy-files-path"></p>
+      <div class="toolbar"><button id="copy-files-up" class="secondary">Up</button><button id="copy-files-refresh" class="secondary">Refresh files</button></div>
+      <div id="copy-files-entries" class="table-card"></div>
+      <div class="dialog-actions"><button id="copy-files-prev" class="secondary">Previous</button><span id="copy-files-page"></span><button id="copy-files-next" class="secondary">Next</button></div>
+      <p id="copy-files-status" role="status"></p>
+    </div>
+  </dialog>
   <dialog id="logs-dialog" class="detail-dialog"><div class="dialog-content"><div class="dialog-head"><h2>Transfer logs</h2><button type="button" data-close-dialog="logs-dialog" aria-label="Close">×</button></div><p id="logs-scope" class="sub"></p><form id="logs-search-form" class="toolbar"><input id="logs-search" type="search" placeholder="Search action, actor, or details" aria-label="Search logs"><button class="secondary">Search</button></form><div id="logs-entries" class="table-card"></div><div class="dialog-actions"><button type="button" id="logs-prev" class="secondary">Previous</button><span id="logs-page"></span><button type="button" id="logs-next" class="secondary">Next</button><button type="button" id="logs-download" class="primary">Download all logs</button></div></div></dialog>
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="/admin/vendor/fzstd-0.1.1.js" defer></script>
@@ -91,6 +116,7 @@
   <script src="/admin/vendor/blake3-4.12.0.js" defer></script>
   <script src="/admin/vendor/xxhash128-4.12.0.js" defer></script>
   <script src="/admin/file-download.js?v=1" defer></script>
-  <script src="/admin/app.js?v=12" defer></script>
+  <script src="/admin/app.js?v=13" defer></script>
+  <script src="/admin/working-copies.js?v=2" defer></script>
 </body>
 </html>

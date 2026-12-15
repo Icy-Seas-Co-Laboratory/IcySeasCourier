@@ -81,6 +81,13 @@ pub struct RegistryUser {
     pub display_name: String,
 }
 
+#[derive(Deserialize)]
+pub struct SsoStart {
+    pub authorization_url: String,
+    pub state: String,
+    pub handle: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct RegistrySession {
     pub access_token: String,
@@ -104,6 +111,39 @@ pub struct RegistryAuthorization {
     pub projects: Vec<RegistryProject>,
     pub purpose: RegistryInvitationPurpose,
     pub user: Option<RegistryUser>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct RegistryServer {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct WorkspaceTransfer {
+    pub transfer_id: String,
+    pub project_id: String,
+    pub source_name: String,
+    pub status: String,
+    pub file_count: u64,
+    pub original_bytes: u64,
+    pub created_at: Option<DateTime<Utc>>,
+    pub verified_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct WorkspaceFolderEntry {
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+    pub modified_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct WorkspaceFolder {
+    pub entries: Vec<WorkspaceFolderEntry>,
+    pub total: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -377,6 +417,51 @@ impl RegistryClient {
         .await
     }
 
+    pub async fn discovered_servers(&self) -> Result<Vec<RegistryServer>, RegistryError> {
+        self.send_json(
+            self.authorized(
+                self.http
+                    .get(format!("{}/api/v1/auth/sso/servers", self.base_url)),
+            )?,
+        )
+        .await
+    }
+
+    pub async fn workspace_transfers(&self) -> Result<Vec<WorkspaceTransfer>, RegistryError> {
+        self.send_json(
+            self.authorized(
+                self.http
+                    .get(format!("{}/api/v1/workspace/transfers", self.base_url)),
+            )?,
+        )
+        .await
+    }
+
+    pub async fn workspace_folder(
+        &self,
+        transfer_id: &str,
+        path: &str,
+        offset: u64,
+    ) -> Result<WorkspaceFolder, RegistryError> {
+        if transfer_id.is_empty()
+            || transfer_id.len() > 40
+            || !transfer_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err(RegistryError::State("Invalid transfer ID".into()));
+        }
+        let mut url = reqwest::Url::parse(&format!(
+            "{}/api/v1/workspace/transfers/{transfer_id}/folder",
+            self.base_url
+        ))
+        .map_err(|error| RegistryError::State(format!("Invalid Registry URL: {error}")))?;
+        url.query_pairs_mut()
+            .append_pair("path", path)
+            .append_pair("offset", &offset.to_string());
+        self.send_json(self.authorized(self.http.get(url))?).await
+    }
+
     pub async fn downloadable_datasets(
         &self,
     ) -> Result<Vec<RegistryDownloadDataset>, RegistryError> {
@@ -594,6 +679,44 @@ impl RegistryClient {
         if let Some(observer) = &self.diagnostic_observer {
             observer(level, message);
         }
+    }
+
+    pub async fn sso_enabled(&self) -> Result<bool, RegistryError> {
+        #[derive(Deserialize)]
+        struct Availability {
+            enabled: bool,
+        }
+        let result: Availability = self
+            .send_json(self.http.get(format!("{}/api/v1/auth/sso", self.base_url)))
+            .await?;
+        Ok(result.enabled)
+    }
+
+    pub async fn start_sso(
+        &self,
+        purpose: RegistryInvitationPurpose,
+    ) -> Result<SsoStart, RegistryError> {
+        self.send_json(
+            self.http
+                .post(format!("{}/api/v1/auth/sso/start", self.base_url))
+                .json(&serde_json::json!({ "purpose": purpose })),
+        )
+        .await
+    }
+
+    pub async fn finish_sso(
+        &self,
+        handle: &str,
+        code: &str,
+    ) -> Result<RegistrySession, RegistryError> {
+        self.send_json(
+            self.http
+                .post(format!("{}/api/v1/auth/sso/finish", self.base_url))
+                .json(&serde_json::json!({
+                    "handle": handle, "code": code, "courier_version": env!("CARGO_PKG_VERSION")
+                })),
+        )
+        .await
     }
 
     pub async fn exchange_invitation(

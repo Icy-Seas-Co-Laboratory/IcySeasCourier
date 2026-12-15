@@ -13,6 +13,10 @@ from .client_events import router as client_events_router
 from .config import Settings, get_settings
 from .logging_config import configure_logging
 from .middleware import SecurityMiddleware
+from .server_directory import router as server_directory_router
+from .sso import router as sso_router
+from .working_copies import router as working_copies_router
+from .workspace import router as workspace_router
 
 
 @asynccontextmanager
@@ -67,6 +71,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     application.include_router(router)
+    application.include_router(sso_router)
+    application.include_router(server_directory_router)
+    application.include_router(workspace_router)
+    application.include_router(working_copies_router)
     application.include_router(admin_projects_router)
     application.include_router(client_events_router)
     application.mount(

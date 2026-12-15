@@ -1,3 +1,5 @@
+mod sso;
+
 use std::{
     collections::{HashMap, VecDeque},
     fs::{self, File},
@@ -18,7 +20,8 @@ use courier_core::{
 use courier_pack::{PackError, PackOptions, encode_pack, plan_packs};
 use courier_registry::{
     ManifestTransportPlan, RegistryClient, RegistryDownloadDataset, RegistryDownloadPlan,
-    RegistryInvitationPurpose, RegistryProject, RegistryUser,
+    RegistryInvitationPurpose, RegistryProject, RegistryServer, RegistrySession, RegistryUser,
+    WorkspaceFolder, WorkspaceTransfer,
     upload::{PreparedRegistryUpload, prepare_registry_transfer},
 };
 use courier_transfer::{
@@ -790,7 +793,16 @@ async fn active_registry_session(
 }
 
 fn normalize_registry_url(value: &str) -> Result<String, String> {
-    let parsed = Url::parse(value.trim()).map_err(|_| "Enter a valid Registry URL".to_string())?;
+    let value = value.trim();
+    if value.is_empty() || value.contains('\\') || value.chars().any(char::is_whitespace) {
+        return Err("Enter a valid Registry URL".into());
+    }
+    let address = if value.contains("://") {
+        value.to_owned()
+    } else {
+        format!("https://{value}")
+    };
+    let parsed = Url::parse(&address).map_err(|_| "Enter a valid Registry URL".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("Registry URL must use HTTPS".into());
     }
@@ -970,6 +982,76 @@ async fn exchange_invitation(
         .exchange_invitation(invitation_code.trim(), "courier-desktop")
         .await
         .map_err(display)?;
+    save_authorization(app, &runtime, base_url, session_id, remote).await
+}
+
+#[tauri::command]
+async fn sso_available(registry_url: String) -> Result<bool, String> {
+    let base_url = normalize_registry_url(&registry_url)?;
+    Ok(RegistryClient::unauthenticated(base_url)
+        .sso_enabled()
+        .await
+        .unwrap_or(false))
+}
+
+#[derive(Serialize)]
+struct ServerDiscovery {
+    user: RegistryUser,
+    servers: Vec<RegistryServer>,
+}
+
+#[tauri::command]
+async fn discover_servers() -> Result<ServerDiscovery, String> {
+    let directory = normalize_registry_url(
+        &std::env::var("COURIER_DIRECTORY_URL")
+            .unwrap_or_else(|_| "https://courier.icyseascolab.io".into()),
+    )?;
+    let session = sso::login(
+        &RegistryClient::unauthenticated(&directory),
+        RegistryInvitationPurpose::Download,
+        true,
+    )
+    .await?;
+    let user = session
+        .user
+        .ok_or_else(|| "SSO account was not returned".to_string())?;
+    let servers = RegistryClient::authenticated(directory, session.access_token)
+        .discovered_servers()
+        .await
+        .map_err(display)?;
+    Ok(ServerDiscovery { user, servers })
+}
+
+#[tauri::command]
+async fn sign_in_sso(
+    app: AppHandle,
+    runtime: State<'_, RuntimeState>,
+    registry_url: String,
+    purpose: RegistryInvitationPurpose,
+    managed: bool,
+) -> Result<RegistryAuthorization, String> {
+    let base_url = normalize_registry_url(&registry_url)?;
+    if managed && !base_url.starts_with("https://") {
+        return Err("Registered Courier servers require HTTPS".into());
+    }
+    let client = RegistryClient::unauthenticated(&base_url);
+    let remote = sso::login(&client, purpose, managed).await?;
+    let user = remote
+        .user
+        .as_ref()
+        .ok_or_else(|| "SSO account was not returned".to_string())?;
+    let scope = format!("sso:{}:{purpose:?}:{}", user.id, base_url);
+    let session_id = format!("sso:{}", blake3::hash(scope.as_bytes()).to_hex());
+    save_authorization(app, &runtime, base_url, session_id, remote).await
+}
+
+async fn save_authorization(
+    app: AppHandle,
+    runtime: &RuntimeState,
+    base_url: String,
+    session_id: String,
+    remote: RegistrySession,
+) -> Result<RegistryAuthorization, String> {
     let downloads = if remote.purpose == RegistryInvitationPurpose::Download {
         RegistryClient::authenticated(&base_url, &remote.access_token)
             .downloadable_datasets()
@@ -1077,6 +1159,72 @@ async fn current_authorization(
     })
     .await
     .map_err(|error| format!("Session lookup failed: {error}"))?
+}
+
+async fn workspace_client(
+    app: AppHandle,
+    runtime: &RuntimeState,
+    registry_url: String,
+) -> Result<RegistryClient, String> {
+    let database = database_path(&app)?;
+    let credentials = runtime.credentials.clone();
+    let gate = runtime.session_gate.clone();
+    let unlocked = runtime.device_unlocked.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = TransferStore::open(&database).map_err(display)?;
+        let base_url = configured_registry_url(&store)?;
+        if registry_url != base_url {
+            return Err("The active Courier server changed".into());
+        }
+        let session_id = store
+            .active_registry_session_id()
+            .map_err(display)?
+            .ok_or_else(|| "Connect to a Courier server first".to_string())?;
+        tauri::async_runtime::block_on(active_registry_session(
+            &store,
+            &session_id,
+            &base_url,
+            &database,
+            &credentials,
+            &gate,
+            &unlocked,
+        ))
+        .map(|(client, _)| client)
+    })
+    .await
+    .map_err(display)?
+}
+
+#[tauri::command]
+async fn workspace_transfers(
+    app: AppHandle,
+    runtime: State<'_, RuntimeState>,
+    registry_url: String,
+) -> Result<Option<Vec<WorkspaceTransfer>>, String> {
+    let client = workspace_client(app, &runtime, registry_url).await?;
+    match client.workspace_transfers().await {
+        Ok(transfers) => Ok(Some(transfers)),
+        Err(courier_registry::RegistryError::Rejected { status, .. }) if status.as_u16() == 404 => {
+            Ok(None)
+        }
+        Err(error) => Err(display(error)),
+    }
+}
+
+#[tauri::command]
+async fn workspace_folder(
+    app: AppHandle,
+    runtime: State<'_, RuntimeState>,
+    registry_url: String,
+    transfer_id: String,
+    path: String,
+    offset: u64,
+) -> Result<WorkspaceFolder, String> {
+    workspace_client(app, &runtime, registry_url)
+        .await?
+        .workspace_folder(&transfer_id, &path, offset)
+        .await
+        .map_err(display)
 }
 
 #[tauri::command]
@@ -3458,8 +3606,13 @@ pub fn run() {
             authenticate_device,
             registry_endpoint,
             exchange_invitation,
+            sso_available,
+            discover_servers,
+            sign_in_sso,
             update_display_name,
             current_authorization,
+            workspace_transfers,
+            workspace_folder,
             download_dataset,
             create_inventory,
             list_transfers,
@@ -3630,6 +3783,10 @@ mod tests {
         assert_eq!(
             normalize_registry_url("http://127.0.0.1:8020").unwrap(),
             "http://127.0.0.1:8020"
+        );
+        assert_eq!(
+            normalize_registry_url("192.168.0.7:100").unwrap(),
+            "https://192.168.0.7:100"
         );
         assert!(normalize_registry_url("http://100.64.1.2:8010").is_err());
         assert!(normalize_registry_url("https://user@registry.example.test").is_err());

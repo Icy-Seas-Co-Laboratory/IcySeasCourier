@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     admin_session_lifetime_seconds: int = 1800
     admin_totp_setup_lifetime_seconds: int = 600
     token_pepper: SecretStr = SecretStr("development-only-change-me-too")
+    sso_enabled: bool = False
+    sso_issuer: str = "https://id.icyseascolab.io/realms/icyseas"
+    sso_client_id: str = "courier-desktop"
+    sso_session_lifetime_seconds: PositiveInt = 43_200
     session_lifetime_seconds: int = 3600
     refresh_lifetime_seconds: int = 2_592_000
     s3_internal_endpoint_url: str = "http://127.0.0.1:8333"
@@ -33,6 +37,8 @@ class Settings(BaseSettings):
     publication_poll_seconds: PositiveFloat = 5.0
     publication_lease_seconds: PositiveInt = 300
     publication_max_attempts: PositiveInt = 3
+    working_copies_enabled: bool = False
+    working_copy_root: Path = Path("/exports/working-copies")
     hash_algorithm: str = "sha256"
     maximum_transfer_files: int = 100_000
     maximum_request_body_bytes: int = 64 * 1024 * 1024
@@ -54,6 +60,8 @@ class Settings(BaseSettings):
             raise ValueError("publication_s3_prefix must be a normalized relative prefix")
         if self.publication_backend == "disk" and not self.publication_disk_root.is_absolute():
             raise ValueError("publication_disk_root must be absolute")
+        if not self.working_copy_root.is_absolute():
+            raise ValueError("working_copy_root must be an absolute path")
         self.hash_algorithm = self.hash_algorithm.lower()
         if self.hash_algorithm not in {"sha256", "xxhash3", "blake3"}:
             raise ValueError("hash_algorithm must be sha256, xxhash3, or blake3")

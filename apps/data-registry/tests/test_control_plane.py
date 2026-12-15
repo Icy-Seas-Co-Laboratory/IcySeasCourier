@@ -365,6 +365,58 @@ def test_download_invitation_is_read_only_and_lists_verified_project_datasets(
     datasets = client.get("/api/v1/downloads", headers=headers)
     assert datasets.status_code == 200
     assert [item["transfer_id"] for item in datasets.json()] == [created["public_id"]]
+    workspace = "/api/v1/workspace/transfers"
+    transfer_folder = f"{workspace}/{created['public_id']}/folder"
+    assert client.get("/api/v1/auth/sso/servers", headers=headers).status_code == 403
+    assert client.get(workspace, headers=headers).json()[0]["transfer_id"] == created["public_id"]
+    assert (
+        client.get(workspace, headers=upload_headers).json()[0]["transfer_id"]
+        == created["public_id"]
+    )
+
+    with database_factory() as database:
+        transfer = database.query(Transfer).filter_by(public_id=created["public_id"]).one()
+        transfer.manifest = {
+            "files": [
+                {**manifest["files"][0], "path": "Transect A/cast #1.csv", "size": 2},
+                {**manifest["files"][0], "path": "Transect A/nested/cast #2.csv", "size": 2},
+                manifest["files"][0],
+            ]
+        }
+        database.commit()
+
+    root = client.get(transfer_folder, headers=headers, params={"limit": 1})
+    assert root.json() == {
+        "entries": [
+            {"name": "Transect A", "kind": "folder", "size": 4, "modified_at": None},
+        ],
+        "total": 2,
+    }
+    page = client.get(transfer_folder, headers=headers, params={"path": "Transect A/nested"})
+    assert page.json()["entries"][0]["name"] == "cast #2.csv"
+    assert page.json()["entries"][0]["modified_at"]
+    assert client.get(transfer_folder, headers=headers, params={"path": "../"}).status_code == 422
+    assert (
+        client.get(transfer_folder, headers=headers, params={"path": "missing"}).status_code == 404
+    )
+
+    other_upload = exchange(client, create_invitation(client)["invitation_code"])
+    other_headers = {"Authorization": f"Bearer {other_upload['access_token']}"}
+    assert client.get(workspace, headers=other_headers).json() == []
+    assert client.get(transfer_folder, headers=other_headers).status_code == 404
+
+    with database_factory() as database:
+        transfer = database.query(Transfer).filter_by(public_id=created["public_id"]).one()
+        transfer.status = "verifying"
+        transfer.manifest = manifest
+        database.commit()
+    assert client.get(workspace, headers=headers).json() == []
+    assert client.get(transfer_folder, headers=headers).status_code == 404
+    with database_factory() as database:
+        transfer = database.query(Transfer).filter_by(public_id=created["public_id"]).one()
+        transfer.status = "complete"
+        database.commit()
+
     plan = client.post(f"/api/v1/downloads/{created['public_id']}", headers=headers)
     assert plan.status_code == 200
     assert plan.json()["manifest"] == manifest

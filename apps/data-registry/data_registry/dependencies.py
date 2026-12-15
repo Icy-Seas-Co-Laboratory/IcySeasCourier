@@ -58,6 +58,14 @@ def require_courier_session(
         session is None
         or session.revoked_at is not None
         or session.invitation.revoked_at is not None
+        or (
+            session.invitation.sso_purpose is not None
+            and (
+                not settings.sso_enabled
+                or session.invitation.user is None
+                or session.invitation.user.oidc_issuer != settings.sso_issuer
+            )
+        )
         or (session.invitation.user is not None and not session.invitation.user.active)
     ):
         raise HTTPException(

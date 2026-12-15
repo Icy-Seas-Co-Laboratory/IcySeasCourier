@@ -41,11 +41,37 @@ class TimestampMixin:
 
 class User(TimestampMixin, Base):
     __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("oidc_issuer", "oidc_subject", name="uq_users_oidc_identity"),
+    )
+    oidc_issuer: Mapped[str | None] = mapped_column(String(512))
+    oidc_subject: Mapped[str | None] = mapped_column(String(255))
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     email: Mapped[str | None] = mapped_column(String(320), unique=True)
     display_name: Mapped[str] = mapped_column(String(200))
     active: Mapped[bool] = mapped_column(default=True)
     role: Mapped[str] = mapped_column(String(30), default="member")
+
+
+courier_server_users = Table(
+    "courier_server_users",
+    Base.metadata,
+    Column(
+        "server_id", String(64), ForeignKey("courier_servers.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column(
+        "user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True,
+    ),
+)
+
+
+class CourierServer(Base):
+    __tablename__ = "courier_servers"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    url: Mapped[str] = mapped_column(String(512), unique=True)
+    users: Mapped[list[User]] = relationship(secondary=courier_server_users)
 
 
 class AdminSecurity(Base):
@@ -79,6 +105,8 @@ class Project(TimestampMixin, Base):
 
 class UploadInvitation(Base):
     __tablename__ = "upload_invitations"
+    __table_args__ = (UniqueConstraint("user_id", "sso_purpose", name="uq_invitations_sso_grant"),)
+    sso_purpose: Mapped[str | None] = mapped_column(String(20))
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     code_ciphertext: Mapped[str | None] = mapped_column(Text)
@@ -93,6 +121,12 @@ class UploadInvitation(Base):
     user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)
     user: Mapped[User | None] = relationship()
     projects: Mapped[list[Project]] = relationship(secondary=invitation_projects, lazy="selectin")
+
+    @property
+    def accessible_projects(self) -> list[Project]:
+        if self.sso_purpose is None:
+            return self.projects
+        return [project for project in self.projects if project.status == "active"]
 
 
 class CourierSession(Base):
@@ -276,6 +310,19 @@ class DatasetPublication(Base):
     locator: Mapped[str | None] = mapped_column(Text)
     manifest: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WorkingCopy(TimestampMixin, Base):
+    __tablename__ = "working_copies"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(200))
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"))
+    transfer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("transfers.id"))
+    source_copy_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    error: Mapped[str | None] = mapped_column(Text)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    project: Mapped[Project] = relationship()
 
 
 class AuditEvent(Base):

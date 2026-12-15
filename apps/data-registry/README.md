@@ -168,3 +168,132 @@ The admin console and `/api/v1/admin` routes accept direct clients only from loo
 SeaweedFS is local and authenticated. The Compose stack passes its access and secret keys to `weed mini`; omitting credentials would put SeaweedFS into its development-only anonymous mode. Set `REGISTRY_S3_PUBLIC_ENDPOINT_URL` to the S3 URL reachable by Courier clients. A Cloudflare deployment uses a separate `https://s3.icyseascolab.io` tunnel route because dataset parts travel directly to SeaweedFS. PostgreSQL and the SeaweedFS master port are not published by Compose; Registry and S3 diagnostic ports bind to loopback by default.
 
 See the repository's [closed-beta deployment runbook](../../docs/beta-deployment.md) for the TLS proxy, Compose environment, firewall, invitation, acceptance-test, backup, and rollback procedure.
+
+## Icy Seas desktop SSO
+
+Courier uses the Keycloak issuer `https://id.icyseascolab.io/realms/icyseas`.
+`portal.icyseascolab.io` is the launcher. Its Courier tile can keep linking
+to the Courier landing page, while the desktop app opens the system browser
+against Keycloak for sign-in.
+
+1. In Icy Seas Identity, provision or enable the existing public
+   `courier-desktop` client template. Register the exact redirect
+   `http://127.0.0.1:47822/callback` and require authorization code with PKCE
+   S256. Use RS256 for ID token signing. Courier needs no client secret.
+2. Apply the Registry migrations through revision `0015`, enable
+   `REGISTRY_SSO_ENABLED=true`, and restart the Registry. Docker Compose
+   forwards the SSO settings from the environment. The Registry needs
+   HTTPS egress to the issuer for discovery, code exchange, and signing keys.
+3. In Courier Desktop, choose **Icy Seas account** to sign in and see assigned
+   servers. Choose a server and retrieval or upload access. On a first sign-in,
+   each Registry provisions a local Courier UUID with an empty project list.
+   The user can give the destination account UUID to its administrator and
+   edit their display name from Courier Home.
+4. Using the existing authenticated Operations Console API, send a
+   `PUT /api/v1/admin/sso/users/{user_id}/projects/{upload|download}` request
+   with `{"project_ids":["<16-character-project-id>"]}`. This replaces the
+   user's project list for that direction. An empty list removes all access
+   for that direction. Existing sessions see the updated grants on subsequent
+   Registry requests. Previously issued S3 URLs retain their own short expiry.
+   The console API's `GET /api/v1/admin/users` lists Courier accounts and UUIDs.
+
+Courier links accounts by the provider's verified issuer and subject. An
+existing invitation account stays separate, even if its display name or email
+matches the provider account. Courier grants SSO users access only to their
+own SSO transfers and to projects assigned by a Courier administrator. Repeated
+sign-ins for the same account and direction can resume an existing SSO
+transfer. Guest invitations and Operations Console authentication remain
+available.
+
+Registry SSO sessions require a fresh browser sign-in after their absolute
+lifetime, twelve hours by default. Disabling SSO rejects its existing Registry
+sessions. Keycloak logout alone does not end a Courier session before that
+deadline. The Registry discards provider tokens after code exchange and ID token
+validation.
+
+### Choose a server profile and register it
+
+From `apps/data-registry`, run `uv run python -m data_registry.setup`. The setup
+command defaults to **Icy Seas** and prints the setting to add to your
+deployment environment. Choose **Manual invitations** for an independent or
+offline installation, or pass `--mode manual` for unattended setup. Configure
+the database, object storage, admin account, and TLS as usual. For a manual
+server, create project-scoped invitations in its Operations Console.
+
+The Portal launcher provides a Courier app link. The Courier Registry at
+`https://courier.icyseascolab.io` is the default desktop directory origin.
+For an alternate directory, launch Courier Desktop with
+`COURIER_DIRECTORY_URL` set to that Registry's origin. Enable Icy Seas SSO
+and run the migrations on the directory and on each managed destination.
+
+After users have signed in to the directory and received their directory
+account UUIDs, run this command from a network allowed to reach the directory's
+Operations Console. Replace the example hosts and account UUID with your own.
+
+```sh
+uv run python -m data_registry.setup --mode icy-seas \
+  --directory https://courier-admin.example.org \
+  --server-id plankline-7 --name "Plankline 7" \
+  --url https://plankline-7.example.org \
+  --user 9c851185-0af0-451b-a221-1f8443b928ab
+```
+
+The command prompts for the directory admin key and authenticator code. Repeat
+`--user` for all accounts allowed to see the endpoint. Rerunning the command
+replaces the visibility list. Omitting every `--user` removes the server from
+everyone's dropdown. Destination admins independently assign project
+permissions using their own Registry's account UUIDs. Desktop discovery uses
+its own short-lived authorization, and the selected destination issues a
+separate session through the browser's Icy Seas login.
+
+### Desktop workspace
+
+A manual connection accepts an address such as `192.168.0.7:100` and a
+project-scoped invitation from that server. A bare address uses HTTPS, and its
+certificate must be trusted by the client. Plain HTTP is available for
+loopback development. Configure `REGISTRY_S3_PUBLIC_ENDPOINT_URL` to an address
+the same clients can reach.
+
+Download access lists verified transfers under the assigned projects. Upload
+access lists transfers owned by the session or stable SSO upload grant, under
+its current projects. Folder entries are derived from the logical manifest and
+include recursive folder sizes and original file modification times. The
+workspace metadata endpoints return neither dataset bytes nor storage URLs.
+
+## Server working copies
+
+The Operations Console at `/admin/` monitors transfers and browses their
+project files. With server working copies enabled, open a verified transfer
+and choose **Make server copy**. The copy worker reconstructs and verifies
+the dataset into local storage. The **Server copies** section shows the job
+status and lets you browse the resulting files and folders.
+
+Set `REGISTRY_WORKING_COPIES_ENABLED=true`, apply the Registry migrations
+through `0016`, and start the copy worker. With the Compose deployment, build
+the Registry image and include the `copies` profile.
+
+```sh
+docker compose build data-registry
+docker compose --profile copies up -d data-registry copy-worker
+```
+
+The Registry and copy worker share the service-owned
+`REGISTRY_EXPORT_PATH/working-copies` directory on the Docker host. For a
+non-Compose deployment, set `REGISTRY_WORKING_COPY_ROOT` to the same absolute
+directory for both services and run `python -m data_registry.copy_worker`.
+Each copy's UUID identifies its directory, which contains `data/` and
+provenance. The Operations Console controls the display name independently.
+The copy worker reads dataset bytes directly from object storage.
+
+Use **Rename** and **Remove** within a working copy to edit files and folders.
+Removed items move to that copy's `removed/` recovery directory. Audit entries
+record their prior paths and recovery names. **Remove** on the copy itself
+hides it from the default list. Enable **Show removed copies** to restore it.
+These operations retain bytes on disk. Include the working-copy directory and
+its database state in backups if you need to preserve edits.
+
+Select two or more ready copies from the same project to merge them into a new
+copy. Merges retain the input copies and fail on conflicting file paths,
+file/folder conflicts, or case-colliding names. The original verified transfer
+and its manifest stay available as provenance. A transfer referenced by a
+working copy is protected against deletion.
