@@ -19,7 +19,7 @@ use courier_pack::{PackError, PackOptions, encode_pack, plan_packs};
 use courier_registry::{
     ManifestSnapshotContext, ManifestTransportPlan, RegistryClient, RegistryDownloadDataset,
     RegistryDownloadPlan, RegistryInvitationPurpose, RegistryMultipartStore, RegistryObjectBinding,
-    RegistryProject,
+    RegistryProject, RegistryUser,
 };
 use courier_transfer::{
     MultipartLimits, PartUploadEvent, UploadError, UploadObserver, complete_uploaded_file,
@@ -187,6 +187,7 @@ struct RegistryAuthorization {
     projects: Vec<RegistryProject>,
     hash_algorithm: HashAlgorithm,
     purpose: RegistryInvitationPurpose,
+    user: Option<RegistryUser>,
     downloads: Vec<RegistryDownloadDataset>,
 }
 
@@ -982,6 +983,7 @@ async fn exchange_invitation(
         expires_at: remote.expires_at,
         projects: remote.projects.clone(),
         purpose: remote.purpose,
+        user: remote.user.clone(),
         downloads,
         hash_algorithm: RegistryClient::unauthenticated(&base_url)
             .system_config()
@@ -1054,6 +1056,7 @@ async fn current_authorization(
                         expires_at: record.expires_at,
                         projects: remote.projects,
                         purpose: remote.purpose,
+                        user: remote.user,
                         downloads,
                         hash_algorithm: RegistryClient::unauthenticated(&base_url)
                             .system_config()
@@ -1074,6 +1077,44 @@ async fn current_authorization(
     })
     .await
     .map_err(|error| format!("Session lookup failed: {error}"))?
+}
+
+#[tauri::command]
+async fn update_display_name(
+    app: AppHandle,
+    runtime: State<'_, RuntimeState>,
+    display_name: String,
+) -> Result<RegistryUser, String> {
+    let database = database_path(&app)?;
+    let credentials = runtime.credentials.clone();
+    let gate = runtime.session_gate.clone();
+    let unlocked = runtime.device_unlocked.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = TransferStore::open(&database).map_err(display)?;
+        let base_url = configured_registry_url(&store)?;
+        let session_id = store
+            .active_registry_session_id()
+            .map_err(display)?
+            .ok_or_else(|| "Authorize this device to edit your profile".to_string())?;
+        tauri::async_runtime::block_on(async {
+            let (client, _) = active_registry_session(
+                &store,
+                &session_id,
+                &base_url,
+                &database,
+                &credentials,
+                &gate,
+                &unlocked,
+            )
+            .await?;
+            client
+                .update_display_name(&display_name)
+                .await
+                .map_err(display)
+        })
+    })
+    .await
+    .map_err(|error| format!("Profile update failed: {error}"))?
 }
 
 fn safe_dataset_name(source_name: &str, transfer_id: &str) -> String {
@@ -2695,7 +2736,7 @@ fn run_upload(
             transfer.original_bytes,
             "Registering dataset and immutable manifest",
         );
-        let project_code = transfer
+        let project_reference = transfer
             .project_id
             .as_deref()
             .ok_or_else(|| "Transfer has no Registry project".to_string())?;
@@ -2710,7 +2751,7 @@ fn run_upload(
                 let registered = client
                     .register_transfer(
                         &transfer,
-                        project_code,
+                        project_reference,
                         source_name,
                         files
                             .first()
@@ -2746,6 +2787,10 @@ fn run_upload(
                         );
                     }
                 };
+                let project_code = client
+                    .manifest_project_code(project_reference)
+                    .await
+                    .map_err(display)?;
                 let candidate = client
                     .build_manifest_snapshot(
                         &transfer,
@@ -2756,7 +2801,7 @@ fn run_upload(
                         },
                         ManifestSnapshotContext {
                             server_transfer_id: &server_transfer_id,
-                            project_code,
+                            project_code: &project_code,
                             source_name,
                             courier_version: &registered_version,
                         },
@@ -3477,6 +3522,7 @@ pub fn run() {
             authenticate_device,
             registry_endpoint,
             exchange_invitation,
+            update_display_name,
             current_authorization,
             download_dataset,
             create_inventory,

@@ -86,6 +86,7 @@
   let registryUrl = "https://courier.icyseascolab.io";
   let invitation = "";
   let projectId = "";
+  let profileName: string | null = null;
   let projects: RegistryProject[] = [];
   let sourcePath = "";
   let current: Transfer | null = null;
@@ -523,8 +524,27 @@
     if (!downloads.some((dataset) => dataset.transfer_id === selectedDownloadId)) {
       selectedDownloadId = downloads[0]?.transfer_id ?? "";
     }
-    if (!projects.some((project) => project.project_code === projectId)) {
-      projectId = projects[0]?.project_code ?? "";
+    const project = projects.find((item) => item.project_id === projectId || item.project_code === projectId) ?? projects[0];
+    projectId = project?.project_id ?? project?.project_code ?? "";
+  }
+
+  async function saveDisplayName() {
+    if (profileName === null || !authorization?.user) return;
+    const accountId = authorization.user.id;
+    busy = true;
+    error = "";
+    try {
+      const user = await invoke<NonNullable<RegistryAuthorization["user"]>>("update_display_name", {
+        displayName: profileName.trim(),
+      });
+      if (authorization?.user?.id === accountId) {
+        authorization = { ...authorization, user };
+      }
+      profileName = null;
+    } catch (reason) {
+      error = message(reason);
+    } finally {
+      busy = false;
     }
   }
 
@@ -705,7 +725,8 @@
       inventoryCommandRunning = false;
       activity = null;
       sourcePath = transfer.source_root;
-      projectId = transfer.project_id ?? projectId;
+      const project = projects.find((item) => item.project_id === transfer.project_id || item.project_code === transfer.project_id);
+      projectId = project?.project_id ?? project?.project_code ?? transfer.project_id ?? projectId;
       step = authorization?.purpose === "upload" ? "source" : "invite";
       await loadTransfers();
     } catch (reason) {
@@ -999,10 +1020,19 @@
           {:else if authorization}
             <div class="access-card">
               <span class="access-dot" aria-hidden="true"></span>
-              <div><strong>{authorization.purpose === "download" ? "Project retrieval ready" : "Project upload ready"}</strong><small>{projects.map((project) => `${project.project_code} · ${project.name}`).join("; ")}</small></div>
+              <div><strong>{authorization.purpose === "download" ? "Project retrieval ready" : "Project upload ready"}</strong><small>{projects.map((project) => project.name).join(" · ")}</small>{#if authorization.user}<small>{authorization.user.display_name} · {authorization.user.id}</small>{/if}</div>
               <button class="primary" onclick={continueAuthorizedWork}>{authorization.purpose === "download" ? "Browse datasets" : "Add dataset"}</button>
+              {#if authorization.user}<button class="secondary" onclick={() => { profileName = authorization?.user?.display_name ?? null; }}>Edit display name</button>{/if}
               <button class="secondary" onclick={openInvitationEntry}>Enter another invitation</button>
             </div>
+            {#if profileName !== null}
+              <form class="access-card" onsubmit={(event) => { event.preventDefault(); void saveDisplayName(); }}>
+                <label for="profile-name">Display name</label>
+                <input id="profile-name" bind:value={profileName} maxlength={200} required />
+                <button class="primary" disabled={busy || !profileName.trim()}>Save</button>
+                <button class="secondary" type="button" onclick={() => { profileName = null; }}>Cancel</button>
+              </form>
+            {/if}
           {:else}
             <div class="access-card new-user">
               <span class="access-icon" aria-hidden="true">→</span>
@@ -1058,7 +1088,7 @@
     {:else if step === "downloads"}
       <section class="panel wide">
         <div class="section-heading"><div><p class="eyebrow">Project delivery</p><h1>Choose a dataset to retrieve</h1></div><button class="secondary small" disabled={busy} onclick={refreshDownloads}>{busy ? "Refreshing…" : "Refresh datasets"}</button></div>
-        {#if authorization}<div class="session-banner"><i></i><span><strong>Read-only project access</strong><small>{projects.map((project) => `${project.project_code} · ${project.name}`).join("; ")} · only completed, verified datasets are shown</small></span></div>{/if}
+        {#if authorization}<div class="session-banner"><i></i><span><strong>Read-only project access</strong><small>{projects.map((project) => project.name).join(" · ")} · only completed, verified datasets are shown</small></span></div>{/if}
         {#if downloads.length === 0}
           <div class="empty">No verified datasets are currently available in the authorized project. Use Refresh datasets after a transfer has completed verification.</div>
         {:else}
@@ -1066,7 +1096,7 @@
           <div class="download-list">
             {#each downloads as dataset}
               <article class="download-card">
-                <div><span class="eyebrow">{dataset.project_code}</span><h2>{dataset.source_name}</h2><p>{dataset.file_count.toLocaleString()} files · verified {formatTimestamp(dataset.verified_at)} · {dataset.hash_algorithm.toUpperCase()}</p></div>
+                <div><span class="eyebrow">{dataset.project_short_name ?? dataset.project_id ?? dataset.project_code}</span><h2>{dataset.source_name}</h2><p>{dataset.file_count.toLocaleString()} files · verified {formatTimestamp(dataset.verified_at)} · {dataset.hash_algorithm.toUpperCase()}</p></div>
                 <div class="download-size"><strong>{formatBytes(dataset.original_bytes)}</strong><small>{dataset.transport_bytes === null ? "Packaged size unavailable" : `${formatBytes(dataset.transport_bytes)} to transfer`}</small></div>
                 {#if dataset.transfer_id === selectedDownloadId && downloadDestination && downloadPaused}
                   <button class="primary" disabled={busy} onclick={() => { step = "download-progress"; void runDownload(); }}>{downloadFailed ? "Retry download" : "Resume download"}</button>
@@ -1119,7 +1149,7 @@
             <label for="project">Authorized project</label>
             <select id="project" bind:value={projectId}>
               {#each projects as project}
-                <option value={project.project_code}>{project.project_code} — {project.name}</option>
+                <option value={project.project_id ?? project.project_code}>{project.name}{project.short_name ? ` (${project.short_name})` : ""}</option>
               {/each}
             </select>
           </div>

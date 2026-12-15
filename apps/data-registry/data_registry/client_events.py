@@ -132,7 +132,7 @@ def ingest_events(
             )
             record_event(
                 database,
-                actor=f"courier:{identity.client_identifier}",
+                actor=identity.actor,
                 action=f"client.{item.kind}",
                 object_type="transfer",
                 object_id=transfer.public_id,

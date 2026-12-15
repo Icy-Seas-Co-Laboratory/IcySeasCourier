@@ -50,10 +50,31 @@ pub struct InvitationExchange<'a> {
 pub struct RegistryProject {
     pub id: Uuid,
     pub project_code: String,
+    pub project_id: Option<String>,
+    pub short_name: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub status: String,
     pub created_at: DateTime<Utc>,
+}
+
+impl RegistryProject {
+    pub fn matches_reference(&self, reference: &str) -> bool {
+        self.project_id.as_deref() == Some(reference) || self.project_code == reference
+    }
+}
+
+fn is_project_id(reference: &str) -> bool {
+    reference.len() == 16
+        && reference
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RegistryUser {
+    pub id: Uuid,
+    pub display_name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -64,6 +85,7 @@ pub struct RegistrySession {
     pub refresh_expires_at: DateTime<Utc>,
     pub projects: Vec<RegistryProject>,
     pub purpose: RegistryInvitationPurpose,
+    pub user: Option<RegistryUser>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -77,12 +99,15 @@ pub enum RegistryInvitationPurpose {
 pub struct RegistryAuthorization {
     pub projects: Vec<RegistryProject>,
     pub purpose: RegistryInvitationPurpose,
+    pub user: Option<RegistryUser>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RegistryDownloadDataset {
     pub transfer_id: String,
     pub project_code: String,
+    pub project_id: Option<String>,
+    pub project_short_name: Option<String>,
     pub source_name: String,
     pub file_count: u64,
     pub original_bytes: u64,
@@ -125,7 +150,10 @@ pub struct RegistryDiagnosticProbe {
 
 #[derive(Debug, Clone, Serialize)]
 struct TransferCreate<'a> {
-    project_code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_code: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<&'a str>,
     source_name: &'a str,
     file_count: u64,
     original_bytes: u64,
@@ -140,6 +168,8 @@ pub struct RegistryTransfer {
     #[serde(alias = "transfer_id")]
     pub public_id: String,
     pub status: String,
+    pub project_public_id: Option<String>,
+    pub project_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -325,6 +355,20 @@ impl RegistryClient {
                 self.http
                     .get(format!("{}/api/v1/auth/session", self.base_url)),
             )?,
+        )
+        .await
+    }
+
+    pub async fn update_display_name(
+        &self,
+        display_name: &str,
+    ) -> Result<RegistryUser, RegistryError> {
+        self.send_json(
+            self.authorized(
+                self.http
+                    .patch(format!("{}/api/v1/auth/profile", self.base_url)),
+            )?
+            .json(&serde_json::json!({ "display_name": display_name })),
         )
         .await
     }
@@ -604,17 +648,19 @@ impl RegistryClient {
     pub async fn register_transfer(
         &self,
         transfer: &Transfer,
-        project_code: &str,
+        project_reference: &str,
         source_name: &str,
         hash_algorithm: HashAlgorithm,
     ) -> Result<RegistryTransfer, RegistryError> {
+        let by_id = is_project_id(project_reference);
         self.send_upload_json(
             self.authorized(
                 self.http
                     .post(format!("{}/api/v1/transfers", self.base_url)),
             )?
             .json(&TransferCreate {
-                project_code,
+                project_code: (!by_id).then_some(project_reference),
+                project_id: by_id.then_some(project_reference),
                 source_name,
                 file_count: transfer.file_count,
                 original_bytes: transfer.original_bytes,
@@ -625,6 +671,23 @@ impl RegistryClient {
             }),
         )
         .await
+    }
+
+    /// Resolve a project reference to the alias used by immutable v3 manifests.
+    pub async fn manifest_project_code(
+        &self,
+        project_reference: &str,
+    ) -> Result<String, RegistryError> {
+        if !is_project_id(project_reference) {
+            return Ok(project_reference.to_owned());
+        }
+        self.session_authorization()
+            .await?
+            .projects
+            .into_iter()
+            .find(|project| project.matches_reference(project_reference))
+            .map(|project| project.project_code)
+            .ok_or_else(|| RegistryError::State("project is not authorized".into()))
     }
 
     pub fn build_manifest_snapshot(

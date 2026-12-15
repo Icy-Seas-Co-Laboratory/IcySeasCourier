@@ -18,6 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
 from .db import Base
+from .identity import project_public_id
 
 invitation_projects = Table(
     "invitation_projects",
@@ -41,10 +42,10 @@ class TimestampMixin:
 class User(TimestampMixin, Base):
     __tablename__ = "users"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    email: Mapped[str] = mapped_column(String(320), unique=True)
+    email: Mapped[str | None] = mapped_column(String(320), unique=True)
     display_name: Mapped[str] = mapped_column(String(200))
     active: Mapped[bool] = mapped_column(default=True)
-    role: Mapped[str] = mapped_column(String(30), default="admin")
+    role: Mapped[str] = mapped_column(String(30), default="member")
 
 
 class AdminSecurity(Base):
@@ -56,11 +57,22 @@ class AdminSecurity(Base):
     last_used_totp_step: Mapped[int | None] = mapped_column(BigInteger)
 
 
+def default_project_public_id(context: Any) -> str:
+    return project_public_id(context.get_current_parameters()["id"])
+
+
+def default_project_short_name(context: Any) -> str:
+    return context.get_current_parameters()["project_code"]
+
+
 class Project(TimestampMixin, Base):
     __tablename__ = "projects"
+    __table_args__ = (UniqueConstraint("public_id", name="uq_projects_public_id"),)
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    public_id: Mapped[str] = mapped_column(String(16), default=default_project_public_id)
     project_code: Mapped[str] = mapped_column(String(6), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(300))
+    short_name: Mapped[str] = mapped_column(String(80), default=default_project_short_name)
     description: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(30), default="active")
 
@@ -78,6 +90,8 @@ class UploadInvitation(Base):
     created_by: Mapped[str] = mapped_column(String(320))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)
+    user: Mapped[User | None] = relationship()
     projects: Mapped[list[Project]] = relationship(secondary=invitation_projects, lazy="selectin")
 
 
@@ -94,6 +108,12 @@ class CourierSession(Base):
     refresh_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     invitation: Mapped[UploadInvitation] = relationship(lazy="joined")
+
+    @property
+    def actor(self) -> str:
+        if self.invitation.user_id is not None:
+            return f"user:{self.invitation.user_id}"
+        return f"courier:{self.client_identifier}"
 
 
 class Transfer(Base):
@@ -127,6 +147,15 @@ class Transfer(Base):
     verification_error: Mapped[str | None] = mapped_column(Text)
     hash_algorithm: Mapped[str] = mapped_column(String(20), default="sha256")
     project: Mapped[Project] = relationship(lazy="joined")
+
+    @property
+    def project_public_id(self) -> str:
+        return self.project.public_id
+
+    @property
+    def project_code(self) -> str:
+        return self.project.project_code
+
     files: Mapped[list["TransferFile"]] = relationship(
         back_populates="transfer", cascade="all, delete-orphan", lazy="selectin"
     )

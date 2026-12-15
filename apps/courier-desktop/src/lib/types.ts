@@ -26,6 +26,8 @@ export interface Transfer {
 export interface RegistryProject {
   id: string;
   project_code: string;
+  project_id?: string | null;
+  short_name?: string | null;
   name: string;
   description: string | null;
   status: string;
@@ -38,12 +40,15 @@ export interface RegistryAuthorization {
   projects: RegistryProject[];
   hashAlgorithm: "sha256" | "xxhash3" | "blake3";
   purpose: "upload" | "download";
+  user?: { id: string; display_name: string } | null;
   downloads: DownloadDataset[];
 }
 
 export interface DownloadDataset {
   transfer_id: string;
   project_code: string;
+  project_id?: string | null;
+  project_short_name?: string | null;
   source_name: string;
   file_count: number;
   original_bytes: number;

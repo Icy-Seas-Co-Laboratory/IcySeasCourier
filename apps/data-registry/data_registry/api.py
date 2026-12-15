@@ -21,6 +21,7 @@ from .dependencies import (
     Database,
     Storage,
 )
+from .identity import new_transfer_id, project_public_id
 from .models import (
     AdminSecurity,
     AuditEvent,
@@ -32,6 +33,7 @@ from .models import (
     TransferObject,
     TransportPart,
     UploadInvitation,
+    User,
 )
 from .schemas import (
     AdminAuthenticationRequest,
@@ -66,7 +68,9 @@ from .schemas import (
     PartAuthorizationResponse,
     PartsResponse,
     ProjectCreate,
+    ProjectId,
     ProjectResponse,
+    ProjectUpdate,
     PublishedFileAuthorization,
     PublishedFileRequest,
     SessionAuthorization,
@@ -78,6 +82,8 @@ from .schemas import (
     TransferResponse,
     TransferStatusResponse,
     UploadedPart,
+    UserProfile,
+    UserProfileUpdate,
     VerificationFileResponse,
 )
 from .security import (
@@ -298,27 +304,92 @@ def renew_admin_session(_: AdminSessionToken, settings: Configuration) -> AdminS
 
 @admin.post("/projects", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 def create_project(payload: ProjectCreate, database: Database, actor: AdminActor) -> Project:
-    project = Project(**payload.model_dump())
-    database.add(project)
+    for _ in range(8):
+        identity = uuid.uuid4()
+        # Existing v3 clients still require a P-prefixed compatibility alias.
+        code = payload.project_code or f"P{identity.int % 100_000:05d}"
+        project = Project(
+            id=identity,
+            public_id=project_public_id(identity),
+            project_code=code,
+            name=payload.name,
+            short_name=payload.short_name or payload.project_code or payload.name[:80].rstrip(),
+            description=payload.description,
+        )
+        database.add(project)
+        try:
+            database.flush()
+        except IntegrityError as error:
+            database.rollback()
+            if payload.project_code and database.scalar(
+                select(Project.id).where(Project.project_code == code)
+            ):
+                raise HTTPException(
+                    status_code=409, detail="project code already exists"
+                ) from error
+            continue
+        record_event(
+            database,
+            actor=actor,
+            action="project.created",
+            object_type="project",
+            object_id=project.public_id,
+            metadata={"project_code": code},
+        )
+        database.commit()
+        database.refresh(project)
+        return project
+    raise HTTPException(status_code=409, detail="could not allocate a unique project identity")
+
+
+@admin.patch("/projects/{project_id}", response_model=ProjectResponse)
+def update_project(
+    project_id: ProjectId, payload: ProjectUpdate, database: Database, actor: AdminActor
+) -> Project:
+    project = database.scalar(
+        select(Project).where(Project.public_id == project_id).with_for_update(of=Project)
+    )
+    if project is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    changes = payload.model_dump(exclude_unset=True)
+    for field, value in changes.items():
+        setattr(project, field, value)
     record_event(
         database,
         actor=actor,
-        action="project.created",
+        action="project.updated",
         object_type="project",
-        object_id=payload.project_code,
+        object_id=project.public_id,
+        metadata={"changed_fields": sorted(changes)},
     )
-    try:
-        database.commit()
-    except IntegrityError as error:
-        database.rollback()
-        raise HTTPException(status_code=409, detail="project code already exists") from error
-    database.refresh(project)
+    database.commit()
     return project
 
 
 @admin.get("/projects", response_model=list[ProjectResponse])
 def list_projects(database: Database, _: AdminActor) -> list[Project]:
     return list(database.scalars(select(Project).order_by(Project.project_code)))
+
+
+@admin.post("/users", response_model=UserProfile, status_code=status.HTTP_201_CREATED)
+def create_user_profile(payload: UserProfileUpdate, database: Database, actor: AdminActor) -> User:
+    user = User(display_name=payload.display_name)
+    database.add(user)
+    database.flush()
+    record_event(
+        database,
+        actor=actor,
+        action="user.created",
+        object_type="user",
+        object_id=str(user.id),
+    )
+    database.commit()
+    return user
+
+
+@admin.get("/users", response_model=list[UserProfile])
+def list_user_profiles(database: Database, _: AdminActor) -> list[User]:
+    return list(database.scalars(select(User).order_by(User.display_name, User.id)))
 
 
 @admin.get("/overview", response_model=AdminOverviewResponse)
@@ -361,6 +432,8 @@ def invitation_detail(item: UploadInvitation, settings: Configuration) -> AdminI
         ),
         expires_at=item.expires_at,
         project_codes=sorted(project.project_code for project in item.projects),
+        project_ids=sorted(project.public_id for project in item.projects),
+        user_id=item.user_id,
         maximum_transfer_bytes=item.maximum_transfer_bytes,
         maximum_uses=item.maximum_uses,
         use_count=item.use_count,
@@ -391,6 +464,23 @@ def get_invitation(
     return invitation_detail(invitation, settings)
 
 
+def resolve_invitation_projects(
+    database: Database, project_ids: list[str] | None, project_codes: list[str] | None
+) -> list[Project]:
+    selectors = project_ids if project_ids is not None else project_codes
+    assert selectors is not None
+    column = Project.public_id if project_ids is not None else Project.project_code
+    projects = list(database.scalars(select(Project).where(column.in_(selectors))))
+    matched = {
+        project.public_id if project_ids is not None else project.project_code
+        for project in projects
+    }
+    missing = sorted(set(selectors) - matched)
+    if missing:
+        raise HTTPException(status_code=404, detail={"missing_projects": missing})
+    return projects
+
+
 @admin.patch("/invitations/{invitation_id}", response_model=AdminInvitationResponse)
 def update_invitation(
     invitation_id: uuid.UUID,
@@ -410,6 +500,8 @@ def update_invitation(
     if payload.expires_at is not None and payload.expires_at <= datetime.now(UTC):
         raise HTTPException(status_code=422, detail="expiration must be in the future")
     maximum_uses = changes.get("maximum_uses", invitation.maximum_uses)
+    if invitation.user_id is not None and maximum_uses != 1:
+        raise HTTPException(status_code=422, detail="named invitations are single-use")
     if maximum_uses is not None and maximum_uses < invitation.use_count:
         raise HTTPException(status_code=422, detail="use limit cannot be below existing uses")
     purpose = changes.get("purpose", invitation.purpose)
@@ -419,21 +511,14 @@ def update_invitation(
             status_code=422, detail="download invitations cannot set an upload size limit"
         )
     scope_changed = purpose != invitation.purpose
-    if payload.project_codes is not None:
-        projects = list(
-            database.scalars(select(Project).where(Project.project_code.in_(payload.project_codes)))
-        )
-        missing = sorted(
-            set(payload.project_codes) - {project.project_code for project in projects}
-        )
-        if missing:
-            raise HTTPException(status_code=404, detail={"missing_projects": missing})
-        scope_changed |= set(payload.project_codes) != {
-            project.project_code for project in invitation.projects
+    if payload.project_ids is not None or payload.project_codes is not None:
+        projects = resolve_invitation_projects(database, payload.project_ids, payload.project_codes)
+        scope_changed |= {project.id for project in projects} != {
+            project.id for project in invitation.projects
         }
         invitation.projects = projects
     for field, value in changes.items():
-        if field != "project_codes":
+        if field not in {"project_codes", "project_ids"}:
             setattr(invitation, field, value)
     if scope_changed:
         sessions = database.scalars(
@@ -475,6 +560,8 @@ def transfer_summary(transfer: Transfer) -> AdminTransferSummary:
     return AdminTransferSummary(
         transfer_id=transfer.public_id,
         project_code=transfer.project.project_code,
+        project_id=transfer.project.public_id,
+        project_short_name=transfer.project.short_name,
         source_name=transfer.source_name,
         status=transfer.status,
         file_count=transfer.file_count,
@@ -497,10 +584,15 @@ def list_admin_transfers(
     project_code: str | None = None,
     transfer_status: str | None = None,
     limit: int = 100,
+    project_id: ProjectId | None = None,
 ) -> list[AdminTransferSummary]:
     limit = min(max(limit, 1), 500)
     query = select(Transfer).order_by(Transfer.created_at.desc()).limit(limit)
-    if project_code:
+    if project_code and project_id:
+        raise HTTPException(status_code=422, detail="use either project_id or project_code")
+    if project_id is not None:
+        query = query.join(Transfer.project).where(Project.public_id == project_id)
+    elif project_code:
         query = query.join(Transfer.project).where(Project.project_code == project_code)
     if transfer_status:
         query = query.where(Transfer.status == transfer_status)
@@ -645,12 +737,17 @@ def delete_transfer(
     if transfer is None:
         raise HTTPException(status_code=404, detail="transfer not found")
 
-    if database.scalar(
-        select(DatasetPublication.transfer_id).where(
-            DatasetPublication.transfer_id == transfer.id,
-            DatasetPublication.status.in_(("running", "published")),
-        ).limit(1)
-    ) is not None:
+    if (
+        database.scalar(
+            select(DatasetPublication.transfer_id)
+            .where(
+                DatasetPublication.transfer_id == transfer.id,
+                DatasetPublication.status.in_(("running", "published")),
+            )
+            .limit(1)
+        )
+        is not None
+    ):
         raise HTTPException(
             status_code=409, detail="transfer has an active or committed publication"
         )
@@ -697,13 +794,11 @@ def create_invitation(
     now = datetime.now(UTC)
     if payload.expires_at.utcoffset() is None or payload.expires_at <= now:
         raise HTTPException(status_code=422, detail="expiration must be in the future")
-    projects = list(
-        database.scalars(select(Project).where(Project.project_code.in_(payload.project_codes)))
-    )
-    if len(projects) != len(payload.project_codes):
-        found = {project.project_code for project in projects}
-        missing = sorted(set(payload.project_codes) - found)
-        raise HTTPException(status_code=404, detail={"missing_projects": missing})
+    projects = resolve_invitation_projects(database, payload.project_ids, payload.project_codes)
+    if payload.user_id is not None:
+        user = database.get(User, payload.user_id)
+        if user is None or not user.active:
+            raise HTTPException(status_code=404, detail="active user not found")
     code = generate_invitation_code()
     invitation = UploadInvitation(
         token_hash=hash_token(code, settings),
@@ -714,6 +809,7 @@ def create_invitation(
         maximum_uses=payload.maximum_uses,
         created_by=payload.created_by,
         projects=projects,
+        user_id=payload.user_id,
     )
     database.add(invitation)
     database.flush()
@@ -723,7 +819,12 @@ def create_invitation(
         action="invitation.created",
         object_type="upload_invitation",
         object_id=str(invitation.id),
-        metadata={"project_codes": payload.project_codes, "purpose": payload.purpose},
+        metadata={
+            "project_codes": sorted(project.project_code for project in projects),
+            "project_ids": sorted(project.public_id for project in projects),
+            "purpose": payload.purpose,
+            "user_id": str(payload.user_id) if payload.user_id is not None else None,
+        },
     )
     database.commit()
     return InvitationResponse(
@@ -731,6 +832,8 @@ def create_invitation(
         invitation_code=code,
         expires_at=invitation.expires_at,
         project_codes=sorted(project.project_code for project in projects),
+        project_ids=sorted(project.public_id for project in projects),
+        user_id=invitation.user_id,
         maximum_uses=invitation.maximum_uses,
         purpose=invitation.purpose,
     )
@@ -773,6 +876,8 @@ def exchange_invitation(
         expires_at = expires_at.replace(tzinfo=UTC)
     if invitation is None or invitation.revoked_at is not None or expires_at <= now:
         raise HTTPException(status_code=401, detail="invitation expired or invalid")
+    if invitation.user is not None and not invitation.user.active:
+        raise HTTPException(status_code=401, detail="invitation expired or invalid")
     if invitation.maximum_uses is not None and invitation.use_count >= invitation.maximum_uses:
         raise HTTPException(status_code=401, detail="invitation use limit reached")
     raw_token = generate_session_token()
@@ -781,7 +886,7 @@ def exchange_invitation(
     courier_session = CourierSession(
         token_hash=hash_token(raw_token, settings),
         refresh_token_hash=hash_token(raw_refresh_token, settings),
-        invitation_id=invitation.id,
+        invitation=invitation,
         client_identifier=payload.client_identifier,
         courier_version=payload.courier_version,
         expires_at=now + timedelta(seconds=settings.session_lifetime_seconds),
@@ -791,7 +896,7 @@ def exchange_invitation(
     database.add(courier_session)
     record_event(
         database,
-        actor=f"courier:{payload.client_identifier}",
+        actor=courier_session.actor,
         action="invitation.exchanged",
         object_type="upload_invitation",
         object_id=str(invitation.id),
@@ -804,6 +909,7 @@ def exchange_invitation(
         refresh_expires_at=refresh_expires_at,
         projects=[ProjectResponse.model_validate(project) for project in invitation.projects],
         purpose=invitation.purpose,
+        user=invitation.user,
     )
 
 
@@ -824,6 +930,10 @@ def refresh_session(
         courier_session is None
         or courier_session.revoked_at is not None
         or courier_session.invitation.revoked_at is not None
+        or (
+            courier_session.invitation.user is not None
+            and not courier_session.invitation.user.active
+        )
         or refresh_expires_at is None
         or refresh_expires_at <= now
     ):
@@ -836,7 +946,7 @@ def refresh_session(
     courier_session.refresh_expires_at = now + timedelta(seconds=settings.refresh_lifetime_seconds)
     record_event(
         database,
-        actor=f"courier:{courier_session.client_identifier}",
+        actor=courier_session.actor,
         action="session.refreshed",
         object_type="courier_session",
         object_id=str(courier_session.id),
@@ -852,6 +962,7 @@ def refresh_session(
             for project in courier_session.invitation.projects
         ],
         purpose=courier_session.invitation.purpose,
+        user=courier_session.invitation.user,
     )
 
 
@@ -862,13 +973,44 @@ def session_authorization(identity: CourierIdentity) -> SessionAuthorization:
             ProjectResponse.model_validate(project) for project in identity.invitation.projects
         ],
         purpose=identity.invitation.purpose,
+        user=identity.invitation.user,
     )
+
+
+@client.get("/auth/profile", response_model=UserProfile)
+def user_profile(identity: CourierIdentity) -> User:
+    user = identity.invitation.user
+    if user is None:
+        raise HTTPException(status_code=403, detail="named invitation required")
+    return user
+
+
+@client.patch("/auth/profile", response_model=UserProfile)
+def update_user_profile(
+    payload: UserProfileUpdate, database: Database, identity: CourierIdentity
+) -> User:
+    user_id = user_profile(identity).id
+    user = database.get(User, user_id, with_for_update=True, populate_existing=True)
+    if user is None or not user.active:
+        raise HTTPException(status_code=403, detail="active user required")
+    user.display_name = payload.display_name
+    record_event(
+        database,
+        actor=identity.actor,
+        action="user.display_name_updated",
+        object_type="user",
+        object_id=str(user_id),
+    )
+    database.commit()
+    return user
 
 
 def downloadable_dataset(transfer: Transfer) -> DownloadDatasetSummary:
     return DownloadDatasetSummary(
         transfer_id=transfer.public_id,
         project_code=transfer.project.project_code,
+        project_id=transfer.project.public_id,
+        project_short_name=transfer.project.short_name,
         source_name=transfer.source_name,
         file_count=transfer.file_count,
         original_bytes=transfer.original_bytes,
@@ -884,9 +1026,7 @@ def require_download_invitation(identity: CourierIdentity) -> set[uuid.UUID]:
     return {project.id for project in identity.invitation.projects}
 
 
-@admin.get(
-    "/transfers/{transfer_id}/publication", response_model=list[DatasetPublicationStatus]
-)
+@admin.get("/transfers/{transfer_id}/publication", response_model=list[DatasetPublicationStatus])
 def publication_status(
     transfer_id: str, database: Database, _: AdminActor
 ) -> list[DatasetPublicationStatus]:
@@ -908,7 +1048,8 @@ def retry_publication(
     internal_id = database.scalar(select(Transfer.id).where(Transfer.public_id == transfer_id))
     job = (
         database.get(DatasetPublication, (internal_id, backend), with_for_update=True)
-        if internal_id is not None else None
+        if internal_id is not None
+        else None
     )
     if job is None:
         raise HTTPException(status_code=404, detail="publication not found")
@@ -930,9 +1071,7 @@ def retry_publication(
     return DatasetPublicationStatus.model_validate(job)
 
 
-@client.get(
-    "/downloads/{transfer_id}/publication", response_model=list[DatasetPublicationStatus]
-)
+@client.get("/downloads/{transfer_id}/publication", response_model=list[DatasetPublicationStatus])
 def downloadable_publications(
     transfer_id: str, database: Database, identity: CourierIdentity
 ) -> list[DatasetPublicationStatus]:
@@ -1061,7 +1200,7 @@ def create_download_plan(
     ]
     record_event(
         database,
-        actor=f"courier:{identity.client_identifier}",
+        actor=identity.actor,
         action="transfer.client_download_planned",
         object_type="transfer",
         object_id=transfer.public_id,
@@ -1116,7 +1255,7 @@ def authorize_download_object(
     )
     record_event(
         database,
-        actor=f"courier:{identity.client_identifier}",
+        actor=identity.actor,
         action="transfer.client_download_object_authorized",
         object_type="transfer",
         object_id=transfer.public_id,
@@ -1138,8 +1277,15 @@ def create_transfer(
         raise HTTPException(status_code=403, detail="download invitations are read-only")
     if payload.file_count > settings.maximum_transfer_files:
         raise HTTPException(status_code=413, detail="transfer exceeds Registry file-count limit")
-    allowed = {project.project_code: project for project in identity.invitation.projects}
-    project = allowed.get(payload.project_code)
+    selector = payload.project_id or payload.project_code
+    project = next(
+        (
+            candidate
+            for candidate in identity.invitation.projects
+            if (candidate.public_id if payload.project_id else candidate.project_code) == selector
+        ),
+        None,
+    )
     if project is None:
         raise HTTPException(status_code=403, detail="project not allowed by invitation")
     if (
@@ -1154,6 +1300,10 @@ def create_transfer(
         )
     )
     if existing is not None:
+        if existing.project_id != project.id:
+            raise HTTPException(
+                status_code=409, detail="idempotency key belongs to another project"
+            )
         response.status_code = status.HTTP_200_OK
         return existing
     if payload.manifest_version != 3:
@@ -1164,8 +1314,8 @@ def create_transfer(
             detail=f"Registry requires {settings.hash_algorithm} file digests",
         )
     transfer = Transfer(
-        public_id=f"ISC-TR-{uuid.uuid4().hex[:12].upper()}",
-        project_id=project.id,
+        public_id=new_transfer_id(),
+        project=project,
         invitation_id=identity.invitation_id,
         client_session_id=identity.id,
         idempotency_key=payload.idempotency_key,
@@ -1181,11 +1331,11 @@ def create_transfer(
     database.flush()
     record_event(
         database,
-        actor=f"courier:{identity.client_identifier}",
+        actor=identity.actor,
         action="transfer.created",
         object_type="transfer",
         object_id=transfer.public_id,
-        metadata={"project_code": payload.project_code},
+        metadata={"project_code": project.project_code, "project_id": project.public_id},
     )
     database.commit()
     database.refresh(transfer)
@@ -1281,7 +1431,7 @@ def submit_manifest(
         )
     record_event(
         database,
-        actor=f"courier:{identity.client_identifier}",
+        actor=identity.actor,
         action="manifest.submitted",
         object_type="transfer",
         object_id=transfer.public_id,
@@ -1479,7 +1629,7 @@ def finalize_transfer(
     transfer.completed_at = datetime.now(UTC)
     record_event(
         database,
-        actor=f"courier:{identity.client_identifier}",
+        actor=identity.actor,
         action="transfer.uploaded",
         object_type="transfer",
         object_id=transfer.public_id,

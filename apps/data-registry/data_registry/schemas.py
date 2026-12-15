@@ -1,8 +1,15 @@
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 
 class ORMModel(BaseModel):
@@ -10,6 +17,13 @@ class ORMModel(BaseModel):
 
 
 HashAlgorithm = Literal["sha256", "xxhash3", "blake3"]
+ProjectCode = Annotated[str, StringConstraints(pattern=r"^P[0-9]{5}$")]
+ProjectId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
+ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+ProjectShortName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)
+]
+DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
 class SystemConfigResponse(BaseModel):
@@ -52,47 +66,81 @@ class AdminSessionResponse(BaseModel):
 
 
 class ProjectCreate(BaseModel):
-    project_code: str = Field(pattern=r"^P[0-9]{5}$")
-    name: str = Field(min_length=1, max_length=300)
+    project_code: ProjectCode | None = None
+    name: ProjectName
+    short_name: ProjectShortName | None = None
     description: str | None = None
+
+
+class ProjectUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: ProjectName | None = None
+    short_name: ProjectShortName | None = None
+    description: str | None = None
+
+    @model_validator(mode="after")
+    def validate_changes(self) -> "ProjectUpdate":
+        if not self.model_fields_set:
+            raise ValueError("project update requires at least one field")
+        for field in ("name", "short_name"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
 
 
 class ProjectResponse(ORMModel):
     id: uuid.UUID
+    project_id: ProjectId = Field(validation_alias="public_id")
     project_code: str
     name: str
+    short_name: str
     description: str | None
     status: str
     created_at: datetime
 
 
-class InvitationCreate(BaseModel):
+class ProjectSelection(BaseModel):
+    project_codes: list[str] | None = Field(default=None, min_length=1)
+    project_ids: list[ProjectId] | None = Field(default=None, min_length=1)
+
+    @field_validator("project_codes", "project_ids")
+    @classmethod
+    def unique_projects(cls, values: list[str] | None) -> list[str] | None:
+        if values is not None and len(values) != len(set(values)):
+            raise ValueError("project selectors must be unique")
+        return values
+
+    @model_validator(mode="after")
+    def selectors_are_exclusive(self) -> "ProjectSelection":
+        if self.project_codes is not None and self.project_ids is not None:
+            raise ValueError("use either project_ids or project_codes")
+        return self
+
+
+class InvitationCreate(ProjectSelection):
     purpose: Literal["upload", "download"] = "upload"
-    project_codes: list[str] = Field(min_length=1)
     expires_at: datetime
     maximum_transfer_bytes: int | None = Field(default=None, ge=0)
     maximum_uses: int | None = Field(default=1, ge=1)
     created_by: str = Field(min_length=1, max_length=320)
-
-    @field_validator("project_codes")
-    @classmethod
-    def unique_projects(cls, values: list[str]) -> list[str]:
-        if len(values) != len(set(values)):
-            raise ValueError("project codes must be unique")
-        return values
+    user_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
-    def download_limits_are_read_only(self) -> "InvitationCreate":
+    def validate_invitation(self) -> "InvitationCreate":
+        if self.project_codes is None and self.project_ids is None:
+            raise ValueError("provide project_ids or project_codes")
         if self.purpose == "download" and self.maximum_transfer_bytes is not None:
             raise ValueError("download invitations cannot set an upload size limit")
+        if self.user_id is not None and self.maximum_uses != 1:
+            raise ValueError("named invitations are single-use")
         return self
 
 
-class InvitationUpdate(BaseModel):
+class InvitationUpdate(ProjectSelection):
     model_config = ConfigDict(extra="forbid")
 
     purpose: Literal["upload", "download"] | None = None
-    project_codes: list[str] | None = Field(default=None, min_length=1)
     expires_at: datetime | None = None
     maximum_transfer_bytes: int | None = Field(default=None, ge=0)
     maximum_uses: int | None = Field(default=None, ge=1)
@@ -100,13 +148,9 @@ class InvitationUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_settings(self) -> "InvitationUpdate":
-        for field in ("purpose", "project_codes", "expires_at", "created_by"):
+        for field in ("purpose", "project_codes", "project_ids", "expires_at", "created_by"):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
-        if self.project_codes is not None and len(self.project_codes) != len(
-            set(self.project_codes)
-        ):
-            raise ValueError("project codes must be unique")
         if self.expires_at is not None and self.expires_at.utcoffset() is None:
             raise ValueError("expiration must include a timezone")
         return self
@@ -117,6 +161,8 @@ class InvitationResponse(BaseModel):
     invitation_code: str
     expires_at: datetime
     project_codes: list[str]
+    project_ids: list[ProjectId]
+    user_id: uuid.UUID | None = None
     maximum_uses: int | None
     purpose: Literal["upload", "download"]
 
@@ -126,6 +172,8 @@ class AdminInvitationResponse(BaseModel):
     invitation_code: str | None = None
     expires_at: datetime
     project_codes: list[str]
+    project_ids: list[ProjectId]
+    user_id: uuid.UUID | None = None
     maximum_transfer_bytes: int | None
     maximum_uses: int | None
     use_count: int
@@ -138,6 +186,8 @@ class AdminInvitationResponse(BaseModel):
 class AdminTransferSummary(BaseModel):
     transfer_id: str
     project_code: str
+    project_id: ProjectId
+    project_short_name: str
     source_name: str
     status: str
     file_count: int
@@ -200,9 +250,21 @@ class AdminOverviewResponse(BaseModel):
 
 
 class InvitationExchange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     invitation_code: str = Field(min_length=8, max_length=40)
     client_identifier: str = Field(min_length=1, max_length=200)
     courier_version: str = Field(min_length=1, max_length=40)
+
+
+class UserProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: DisplayName
+
+
+class UserProfile(ORMModel):
+    id: uuid.UUID
+    display_name: str
 
 
 class SessionResponse(BaseModel):
@@ -213,16 +275,20 @@ class SessionResponse(BaseModel):
     refresh_expires_at: datetime
     projects: list[ProjectResponse]
     purpose: Literal["upload", "download"]
+    user: UserProfile | None = None
 
 
 class SessionAuthorization(BaseModel):
     projects: list[ProjectResponse]
     purpose: Literal["upload", "download"]
+    user: UserProfile | None = None
 
 
 class DownloadDatasetSummary(BaseModel):
     transfer_id: str
     project_code: str
+    project_id: ProjectId
+    project_short_name: str
     source_name: str
     file_count: int
     original_bytes: int
@@ -280,7 +346,8 @@ class SessionRefresh(BaseModel):
 
 
 class TransferCreate(BaseModel):
-    project_code: str = Field(pattern=r"^P[0-9]{5}$")
+    project_code: ProjectCode | None = None
+    project_id: ProjectId | None = None
     source_name: str = Field(min_length=1, max_length=512)
     file_count: int = Field(ge=0)
     original_bytes: int = Field(ge=0)
@@ -289,10 +356,18 @@ class TransferCreate(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=100)
     hash_algorithm: HashAlgorithm = "sha256"
 
+    @model_validator(mode="after")
+    def validate_project_selector(self) -> "TransferCreate":
+        if (self.project_code is None) == (self.project_id is None):
+            raise ValueError("provide exactly one of project_id or project_code")
+        return self
+
 
 class TransferResponse(ORMModel):
     public_id: str
     project_id: uuid.UUID
+    project_public_id: ProjectId
+    project_code: str
     source_name: str
     file_count: int
     original_bytes: int

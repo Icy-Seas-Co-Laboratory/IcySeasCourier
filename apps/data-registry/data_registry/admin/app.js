@@ -175,13 +175,13 @@ function renderAll() {
 
 function transferTable(items, full = true) {
   if (!items.length) return `<div class="empty">No transfers match this view.</div>`;
-  return `<table><thead><tr><th>Dataset</th><th>Project</th><th>Status</th>${full ? "<th>Original / packaged</th><th>Updated</th>" : ""}<th>Action</th></tr></thead><tbody>${items.map((item) => `<tr class="clickable" data-transfer="${escapeHtml(item.transfer_id)}"><td><strong>${escapeHtml(item.source_name)}</strong><span class="sub">${escapeHtml(item.transfer_id)} · ${item.file_count.toLocaleString()} files</span></td><td>${escapeHtml(item.project_code)}</td><td>${badge(item.status)}</td>${full ? `<td>${bytes(item.original_bytes)}<span class="sub">${item.transport_bytes === null ? "Packaging not complete" : `${bytes(item.transport_bytes)} packaged`}</span></td><td>${when(item.verified_at || item.completed_at || item.created_at)}</td>` : ""}<td><button type="button" class="secondary" data-transfer="${escapeHtml(item.transfer_id)}">Open transfer</button></td></tr>`).join("")}</tbody></table>`;
+  return `<table><thead><tr><th>Dataset</th><th>Project</th><th>Status</th>${full ? "<th>Original / packaged</th><th>Updated</th>" : ""}<th>Action</th></tr></thead><tbody>${items.map((item) => `<tr class="clickable" data-transfer="${escapeHtml(item.transfer_id)}"><td><strong>${escapeHtml(item.source_name)}</strong><span class="sub">${escapeHtml(item.transfer_id)} · ${item.file_count.toLocaleString()} files</span></td><td>${escapeHtml(item.project_short_name ?? item.project_code)}</td><td>${badge(item.status)}</td>${full ? `<td>${bytes(item.original_bytes)}<span class="sub">${item.transport_bytes === null ? "Packaging not complete" : `${bytes(item.transport_bytes)} packaged`}</span></td><td>${when(item.verified_at || item.completed_at || item.created_at)}</td>` : ""}<td><button type="button" class="secondary" data-transfer="${escapeHtml(item.transfer_id)}">Open transfer</button></td></tr>`).join("")}</tbody></table>`;
 }
 
 function renderTransfers() {
   const query = $("#transfer-search").value.trim().toLowerCase();
   const status = $("#transfer-filter").value;
-  const items = state.transfers.filter((item) => (!status || item.status === status) && (!query || [item.transfer_id, item.source_name, item.project_code].some((value) => value.toLowerCase().includes(query))));
+  const items = state.transfers.filter((item) => (!status || item.status === status) && (!query || [item.transfer_id, item.source_name, item.project_short_name, item.project_id].some((value) => value?.toLowerCase().includes(query))));
   $("#transfer-table").innerHTML = transferTable(items);
 }
 
@@ -194,11 +194,11 @@ function invitationStatus(item) {
 
 function renderInvitations() {
   if (!state.invitations.length) { $("#invitation-table").innerHTML = `<div class="empty">No invitations have been issued.</div>`; return; }
-  $("#invitation-table").innerHTML = `<table><thead><tr><th>Projects</th><th>Access</th><th>Issued by</th><th>Uses</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>${state.invitations.map((item) => { const status = invitationStatus(item); return `<tr><td><strong>${item.project_codes.map(escapeHtml).join(", ")}</strong><span class="sub">${escapeHtml(item.id)}</span></td><td>${badge(item.purpose)}</td><td>${escapeHtml(item.created_by)}</td><td>${item.use_count} / ${item.maximum_uses ?? "unlimited"}</td><td>${when(item.expires_at)}</td><td>${badge(status)}</td><td><button class="secondary" data-edit-invitation="${escapeHtml(item.id)}">View / edit</button> ${status === "active" ? `<button class="secondary danger" data-revoke="${escapeHtml(item.id)}">Revoke</button>` : ""}</td></tr>`; }).join("")}</tbody></table>`;
+  $("#invitation-table").innerHTML = `<table><thead><tr><th>Projects</th><th>Access</th><th>Issued by</th><th>Uses</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>${state.invitations.map((item) => { const status = invitationStatus(item); return `<tr><td><strong>${item.project_ids.map((id) => state.projects.find((project) => project.project_id === id)?.short_name ?? id).map(escapeHtml).join(", ")}</strong><span class="sub">${escapeHtml(item.id)}</span></td><td>${badge(item.purpose)}</td><td>${escapeHtml(item.created_by)}</td><td>${item.use_count} / ${item.maximum_uses ?? "unlimited"}</td><td>${when(item.expires_at)}</td><td>${badge(status)}</td><td><button class="secondary" data-edit-invitation="${escapeHtml(item.id)}">View / edit</button> ${status === "active" ? `<button class="secondary danger" data-revoke="${escapeHtml(item.id)}">Revoke</button>` : ""}</td></tr>`; }).join("")}</tbody></table>`;
 }
 
 function renderProjects() {
-  $("#project-grid").innerHTML = state.projects.length ? state.projects.map((item) => `<article class="card project"><code>${escapeHtml(item.project_code)}</code><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.description || "No description provided.")}</p>${badge(item.status)}<span class="sub">Created ${when(item.created_at)}</span><button class="secondary" data-project="${escapeHtml(item.project_code)}">Open project</button></article>`).join("") : `<div class="empty">No projects yet.</div>`;
+  $("#project-grid").innerHTML = state.projects.length ? state.projects.map((item) => `<article class="card project"><code>${escapeHtml(item.project_id)}</code><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.description || "No description provided.")}</p>${badge(item.status)}<span class="sub">Created ${when(item.created_at)}</span><div class="table-actions"><button class="secondary" data-project="${escapeHtml(item.project_id)}">Open project</button><button class="secondary" data-edit-project="${escapeHtml(item.project_id)}">Edit names</button></div></article>`).join("") : `<div class="empty">No projects yet.</div>`;
 }
 
 function auditList(items) {
@@ -223,7 +223,7 @@ async function showTransfer(id) {
     const download = item.status === "complete" ? `<button type="button" class="primary" data-open-retrieval="${escapeHtml(item.transfer_id)}" data-source-name="${escapeHtml(item.source_name)}">Retrieve on another machine</button><button type="button" class="secondary" data-retrieve-transfer="${escapeHtml(item.transfer_id)}" data-source-name="${escapeHtml(item.source_name)}">Download in browser</button><button type="button" class="secondary" data-download="${escapeHtml(item.transfer_id)}">Server / raw S3 commands</button>` : "";
     const remove = `<button type="button" class="secondary danger" data-delete-transfer="${escapeHtml(item.transfer_id)}">${item.status === "complete" ? "Delete completed transfer" : "Purge incomplete transfer"}</button>`;
     const savings = item.transport_bytes === null || item.original_bytes === 0 ? "—" : `${((1 - item.transport_bytes / item.original_bytes) * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
-    $("#detail-body").innerHTML = `<div class="detail-grid"><div><span>Registry ID</span><strong>${escapeHtml(item.transfer_id)}</strong></div><div><span>Project</span><strong>${escapeHtml(item.project_code)}</strong></div><div><span>Status</span><strong>${badge(item.status)}</strong></div><div><span>Digest policy</span><strong>${escapeHtml(item.hash_algorithm.toUpperCase())}</strong></div><div><span>Original data</span><strong>${bytes(item.original_bytes)}</strong></div><div><span>Packaged data</span><strong>${item.transport_bytes === null ? "Pending" : bytes(item.transport_bytes)}</strong></div><div><span>Size reduction</span><strong>${savings}</strong></div><div><span>Files</span><strong>${item.file_count.toLocaleString()}</strong></div><div><span>Attempts</span><strong>${item.verification_attempt_count}</strong></div><div><span>Verified</span><strong>${when(item.verified_at)}</strong></div></div>${item.verification_error ? `<div class="error">${escapeHtml(item.verification_error)}</div>` : ""}<div class="evidence"><span>Canonical manifest SHA-256</span><code>${escapeHtml(item.manifest_sha256 || "Not submitted")}</code></div><div id="download-plan"></div><h3>File verification evidence</h3><div class="table-card">${fileTable(item.files)}</div><div class="dialog-actions"><button type="button" class="secondary" data-logs="${escapeHtml(item.transfer_id)}">Transfer logs</button><button type="button" class="secondary" data-browse-project="${escapeHtml(item.project_code)}" data-browse-transfer="${escapeHtml(item.transfer_id)}">Browse files</button>${retry}${download}${remove}</div><p id="detail-download-status" role="status"></p>`;
+    $("#detail-body").innerHTML = `<div class="detail-grid"><div><span>Registry ID</span><strong>${escapeHtml(item.transfer_id)}</strong></div><div><span>Project</span><strong>${escapeHtml(item.project_short_name ?? item.project_code)}</strong></div><div><span>Status</span><strong>${badge(item.status)}</strong></div><div><span>Digest policy</span><strong>${escapeHtml(item.hash_algorithm.toUpperCase())}</strong></div><div><span>Original data</span><strong>${bytes(item.original_bytes)}</strong></div><div><span>Packaged data</span><strong>${item.transport_bytes === null ? "Pending" : bytes(item.transport_bytes)}</strong></div><div><span>Size reduction</span><strong>${savings}</strong></div><div><span>Files</span><strong>${item.file_count.toLocaleString()}</strong></div><div><span>Attempts</span><strong>${item.verification_attempt_count}</strong></div><div><span>Verified</span><strong>${when(item.verified_at)}</strong></div></div>${item.verification_error ? `<div class="error">${escapeHtml(item.verification_error)}</div>` : ""}<div class="evidence"><span>Canonical manifest SHA-256</span><code>${escapeHtml(item.manifest_sha256 || "Not submitted")}</code></div><div id="download-plan"></div><h3>File verification evidence</h3><div class="table-card">${fileTable(item.files)}</div><div class="dialog-actions"><button type="button" class="secondary" data-logs="${escapeHtml(item.transfer_id)}">Transfer logs</button><button type="button" class="secondary" data-browse-project="${escapeHtml(item.project_id)}" data-browse-transfer="${escapeHtml(item.transfer_id)}">Browse files</button>${retry}${download}${remove}</div><p id="detail-download-status" role="status"></p>`;
     $("#detail-dialog").showModal();
   } catch (error) { setError(error.message); }
 }
@@ -270,18 +270,24 @@ function fileTable(files) {
   return `<table><thead><tr><th>File</th><th>Size</th><th>Status</th><th>Digest evidence</th></tr></thead><tbody>${files.map((file) => `<tr><td><strong>${escapeHtml(file.relative_path)}</strong>${file.verification_error ? `<span class="sub">${escapeHtml(file.verification_error)}</span>` : ""}</td><td>${bytes(file.original_size)}</td><td>${badge(file.status)}</td><td><code>${escapeHtml(file.verified_sha256 || file.original_sha256)}</code><span class="sub">${escapeHtml(file.hash_algorithm.toUpperCase())} · ${file.verified_at ? `matched ${when(file.verified_at)}` : "expected manifest digest"}</span></td></tr>`).join("")}</tbody></table>`;
 }
 
-function openProjectForm() {
-  $("#dialog-eyebrow").textContent = "Organization"; $("#dialog-title").textContent = "Create project";
-  $("#dialog-body").innerHTML = `<div class="fields"><div class="field"><label for="project-code">Project code</label><input id="project-code" required pattern="P[0-9]{5}" placeholder="P26014"><small>Stable identifier: P followed by five digits.</small></div><div class="field"><label for="project-name">Name</label><input id="project-name" required maxlength="300"></div><div class="field"><label for="project-description">Description</label><textarea id="project-description"></textarea></div></div>`;
+function openProjectForm(project = null) {
+  $("#dialog-eyebrow").textContent = "Organization";
+  $("#dialog-title").textContent = project ? "Edit project names" : "Create project";
+  $("#dialog-body").innerHTML = `<div class="fields"><div class="field"><label for="project-name">Full name</label><input id="project-name" required maxlength="300"></div><div class="field"><label for="project-short-name">Short name</label><input id="project-short-name" required maxlength="80"></div><div class="field"><label for="project-description">Description</label><textarea id="project-description"></textarea></div></div>`;
+  $("#project-name").value = project?.name ?? "";
+  $("#project-short-name").value = project?.short_name ?? "";
+  $("#project-description").value = project?.description ?? "";
   $("#dialog-submit").disabled = false;
-  $("#form-dialog").dataset.action = "project"; $("#form-dialog").showModal();
+  $("#form-dialog").dataset.action = "project";
+  $("#form-dialog").dataset.project = project?.project_id ?? "";
+  $("#form-dialog").showModal();
 }
 
 function openInvitationForm(item = null) {
   if (!state.projects.length && !item) { setError("Create an active project before issuing an invitation."); return; }
   const defaultExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000); defaultExpiry.setMinutes(defaultExpiry.getMinutes() - defaultExpiry.getTimezoneOffset());
   $("#dialog-eyebrow").textContent = "Secure access"; $("#dialog-title").textContent = item ? "Invitation settings" : "Issue project invitation";
-  $("#dialog-body").innerHTML = `${item ? `<div class="evidence"><span>Invitation code</span><code>${escapeHtml(item.invitation_code || "Legacy code was stored as a hash and cannot be recovered. Issue a new invitation if needed.")}</code></div>` : ""}<div class="fields"><div class="field"><label for="invite-purpose">Access type</label><select id="invite-purpose"><option value="upload">Upload datasets</option><option value="download">Download verified datasets (read-only)</option></select><small>Expiration limits new exchanges; revoke to end existing sessions. Download access follows the project and includes verified datasets added while the authorization remains valid.</small></div><div class="field"><label>Authorized projects</label><div class="checks">${state.projects.filter((project) => project.status === "active" || item?.project_codes.includes(project.project_code)).map((item) => `<label class="check"><input type="checkbox" name="invite-project" value="${escapeHtml(item.project_code)}"> ${escapeHtml(item.project_code)} · ${escapeHtml(item.name)}</label>`).join("")}</div></div><div class="field"><label for="invite-expiry">Expires</label><input id="invite-expiry" type="datetime-local" value="${defaultExpiry.toISOString().slice(0, 16)}" required></div><div class="field"><label for="invite-uses">Maximum uses</label><input id="invite-uses" type="number" value="1" min="1"><small>Leave blank for unlimited uses.</small></div><div class="field"><label for="invite-size">Maximum upload size in GB (upload invitations only)</label><input id="invite-size" type="number" min="0" step="0.1"></div><div class="field"><label for="invite-by">Issued by</label><input id="invite-by" type="email" value="registry-admin@icyseas.co" required></div></div>`;
+  $("#dialog-body").innerHTML = `${item ? `<div class="evidence"><span>Invitation code</span><code>${escapeHtml(item.invitation_code || "Legacy code was stored as a hash and cannot be recovered. Issue a new invitation if needed.")}</code></div>` : ""}<div class="fields"><div class="field"><label for="invite-purpose">Access type</label><select id="invite-purpose"><option value="upload">Upload datasets</option><option value="download">Download verified datasets (read-only)</option></select><small>Expiration limits new exchanges; revoke to end existing sessions. Download access follows the project and includes verified datasets added while the authorization remains valid.</small></div><div class="field"><label>Authorized projects</label><div class="checks">${state.projects.filter((project) => project.status === "active" || item?.project_ids.includes(project.project_id)).map((item) => `<label class="check"><input type="checkbox" name="invite-project" value="${escapeHtml(item.project_id)}"> ${escapeHtml(item.short_name)} · ${escapeHtml(item.name)}</label>`).join("")}</div></div><div class="field"><label for="invite-expiry">Expires</label><input id="invite-expiry" type="datetime-local" value="${defaultExpiry.toISOString().slice(0, 16)}" required></div><div class="field"><label for="invite-uses">Maximum uses</label><input id="invite-uses" type="number" value="1" min="1"><small>Leave blank for unlimited uses.</small></div><div class="field"><label for="invite-size">Maximum upload size in GB (upload invitations only)</label><input id="invite-size" type="number" min="0" step="0.1"></div><div class="field"><label for="invite-by">Issued by</label><input id="invite-by" type="email" value="registry-admin@icyseas.co" required></div></div>`;
   $("#dialog-submit").disabled = Boolean(item?.revoked_at);
   $("#form-dialog").dataset.action = "invitation";
   $("#form-dialog").dataset.invitation = item?.id || "";
@@ -292,7 +298,7 @@ function openInvitationForm(item = null) {
     $("#invite-uses").value = item.maximum_uses ?? "";
     $("#invite-size").value = item.maximum_transfer_bytes === null ? "" : item.maximum_transfer_bytes / 1e9;
     $("#invite-by").value = item.created_by;
-    $$('input[name="invite-project"]').forEach((input) => { input.checked = item.project_codes.includes(input.value); });
+    $$('input[name="invite-project"]').forEach((input) => { input.checked = item.project_ids.includes(input.value); });
   }
   $("#form-dialog").showModal();
 }
@@ -302,15 +308,23 @@ async function submitDialog(event) {
   event.preventDefault();
   try {
     if ($("#form-dialog").dataset.action === "project") {
-      await api("/projects", { method: "POST", body: JSON.stringify({ project_code: $("#project-code").value.trim(), name: $("#project-name").value.trim(), description: $("#project-description").value.trim() || null }) });
-      toast("Project created");
+      const editing = $("#form-dialog").dataset.project;
+      await api(editing ? `/projects/${encodeURIComponent(editing)}` : "/projects", {
+        method: editing ? "PATCH" : "POST",
+        body: JSON.stringify({
+          name: $("#project-name").value.trim(),
+          short_name: $("#project-short-name").value.trim(),
+          description: $("#project-description").value.trim() || null,
+        }),
+      });
+      toast(editing ? "Project updated" : "Project created");
     } else {
-      const projectCodes = $$('input[name="invite-project"]:checked').map((item) => item.value);
-      if (!projectCodes.length) throw new Error("Select at least one project.");
+      const projectIds = $$('input[name="invite-project"]:checked').map((item) => item.value);
+      if (!projectIds.length) throw new Error("Select at least one project.");
       const size = $("#invite-size").value;
       const purpose = $("#invite-purpose").value;
       const editing = $("#form-dialog").dataset.invitation;
-      const invitation = await api(editing ? `/invitations/${encodeURIComponent(editing)}` : "/invitations", { method: editing ? "PATCH" : "POST", body: JSON.stringify({ purpose, project_codes: projectCodes, expires_at: new Date($("#invite-expiry").value).toISOString(), maximum_uses: $("#invite-uses").value ? Number($("#invite-uses").value) : null, maximum_transfer_bytes: purpose === "upload" && size ? Math.round(Number(size) * 1_000_000_000) : null, created_by: $("#invite-by").value.trim() }) });
+      const invitation = await api(editing ? `/invitations/${encodeURIComponent(editing)}` : "/invitations", { method: editing ? "PATCH" : "POST", body: JSON.stringify({ purpose, project_ids: projectIds, expires_at: new Date($("#invite-expiry").value).toISOString(), maximum_uses: $("#invite-uses").value ? Number($("#invite-uses").value) : null, maximum_transfer_bytes: purpose === "upload" && size ? Math.round(Number(size) * 1_000_000_000) : null, created_by: $("#invite-by").value.trim() }) });
       if (!editing) window.prompt("Invitation code (also available in View / edit).", invitation.invitation_code);
       toast(editing ? "Invitation settings saved" : "Invitation issued");
     }
@@ -370,11 +384,17 @@ $("#login-form").addEventListener("submit", async (event) => {
 $("#logout").addEventListener("click", () => lockConsole());
 $("#refresh").addEventListener("click", () => loadAll().catch((error) => setError(error.message)));
 $("#transfer-search").addEventListener("input", renderTransfers); $("#transfer-filter").addEventListener("change", renderTransfers);
-$("#new-project").addEventListener("click", openProjectForm); $("#new-invitation").addEventListener("click", () => openInvitationForm()); $("#form-dialog form").addEventListener("submit", submitDialog);
+$("#new-project").addEventListener("click", () => openProjectForm()); $("#new-invitation").addEventListener("click", () => openInvitationForm()); $("#form-dialog form").addEventListener("submit", submitDialog);
 $$('nav button[data-view]').forEach((item) => item.addEventListener("click", () => showView(item.dataset.view)));
 $$('[data-go]').forEach((item) => item.addEventListener("click", () => showView(item.dataset.go)));
 document.addEventListener("click", async (event) => {
   const retrieval = event.target.closest('[data-open-retrieval]'); if (retrieval) { event.preventDefault(); openRetrievalCommands(retrieval.dataset.openRetrieval, retrieval.dataset.sourceName); return; }
+  const editProject = event.target.closest("[data-edit-project]");
+  if (editProject) {
+    const project = state.projects.find((item) => item.project_id === editProject.dataset.editProject);
+    if (project) openProjectForm(project);
+    return;
+  }
   const transfer = event.target.closest("[data-transfer]"); if (transfer) return showTransfer(transfer.dataset.transfer);
   const revoke = event.target.closest("[data-revoke]"); if (revoke && window.confirm("Revoke this invitation? Existing sessions will no longer be accepted.")) { try { await api(`/invitations/${revoke.dataset.revoke}`, { method: "DELETE" }); toast("Invitation revoked"); await loadAll(); } catch (error) { setError(error.message); } }
   const retry = event.target.closest("[data-retry]"); if (retry && window.confirm("Queue this transfer for another independent verification attempt?")) { try { await api(`/transfers/${encodeURIComponent(retry.dataset.retry)}/retry`, { method: "POST" }); $("#detail-dialog").close(); toast("Verification retry queued"); await loadAll(); } catch (error) { setError(error.message); } }
@@ -393,10 +413,10 @@ function openDialog(id) { const dialog = $(`#${id}`); if (!dialog.open) dialog.s
 async function showProject(code, open = true) {
   const [item, completed] = await Promise.all([
     api(`/projects/${encodeURIComponent(code)}/summary`),
-    api(`/transfers?project_code=${encodeURIComponent(code)}&transfer_status=complete&limit=500`),
+    api(`/transfers?project_id=${encodeURIComponent(code)}&transfer_status=complete&limit=500`),
   ]);
   state.project = code;
-  $('#project-title').textContent = `${code} · ${item.project.name}`;
+  $('#project-title').textContent = `${item.project.short_name} · ${item.project.name}`;
   const metric = (label, value) => `<div><span>${label}</span><strong>${value}</strong></div>`;
   $('#project-body').innerHTML = `<p>${escapeHtml(item.project.description || '')}</p><div class="detail-grid">${[
     metric('Transfers', item.total_transfers), metric('Live', item.active_transfers), metric('Verified transfers', item.completed_transfers), metric('Failed', item.failed_transfers),
@@ -406,7 +426,7 @@ async function showProject(code, open = true) {
 }
 
 async function openBrowser(code, transfer = '') {
-  const transfers = await api(`/transfers?project_code=${encodeURIComponent(code)}&limit=1000`);
+  const transfers = await api(`/transfers?project_id=${encodeURIComponent(code)}&limit=1000`);
   state.browser = { code, transfer, path: '', offset: 0, entries: [], total: 0, transfers, selected: new Map() };
   $('#browser-transfer').innerHTML = `<option value="">All transfers</option>${transfers.map((item) => `<option value="${escapeHtml(item.transfer_id)}">${escapeHtml(item.source_name)} · ${escapeHtml(item.transfer_id)} · ${escapeHtml(item.status)}</option>`).join('')}`;
   if (transfer && !transfers.some((item) => item.transfer_id === transfer)) $('#browser-transfer').add(new Option(transfer, transfer));

@@ -58,6 +58,7 @@ def require_courier_session(
         session is None
         or session.revoked_at is not None
         or session.invitation.revoked_at is not None
+        or (session.invitation.user is not None and not session.invitation.user.active)
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="session expired or invalid"

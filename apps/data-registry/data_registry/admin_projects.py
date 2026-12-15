@@ -94,8 +94,10 @@ class TransferLogs(BaseModel):
     limit: int
 
 
-def project_by_code(database: Session, code: str) -> Project:
-    project = database.scalar(select(Project).where(Project.project_code == code))
+def project_by_selector(database: Session, selector: str) -> Project:
+    project = database.scalar(
+        select(Project).where(or_(Project.public_id == selector, Project.project_code == selector))
+    )
     if project is None:
         raise HTTPException(404, "project not found")
     return project
@@ -117,7 +119,7 @@ def file_available(item: TransferFile) -> bool:
 def project_summary(project_code: str, database: Database, _: AdminActor) -> ProjectSummary:
     from .api import transfer_summary
 
-    project = project_by_code(database, project_code)
+    project = project_by_selector(database, project_code)
     counts = database.execute(
         select(
             func.count(Transfer.id),
@@ -189,7 +191,7 @@ def project_files(
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=200, ge=1, le=1000),
 ) -> BrowserResponse:
-    project = project_by_code(database, project_code)
+    project = project_by_selector(database, project_code)
     if path and (
         "\\" in path or "\x00" in path or any(p in {"", ".", ".."} for p in path.split("/"))
     ):
@@ -208,7 +210,6 @@ def project_files(
         .outerjoin(TransferObject, TransferFile.transport_object_id == TransferObject.id)
         .where(Transfer.project_id == project.id)
     )
-
 
     if transfer_id:
         transfer = transfer_by_id(database, transfer_id)

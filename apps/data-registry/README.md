@@ -73,6 +73,21 @@ The Data Registry is Courier's control plane. It manages projects, distinct uplo
 
 The Registry has its own version in `pyproject.toml`. Increase it and refresh `uv.lock` whenever deployable Registry code changes; CI enforces this. Docker images automatically stamp a `src-...` fingerprint of the packaged source, and `REGISTRY_BUILD_ID` can override it with a commit ID. The landing page and `/api/v1/version` report both values.
 
+## Project and account identity
+
+Use the 16-character `project_id` when registering a new transfer, filtering
+transfers, or issuing an invitation via `project_ids`. Projects have editable
+full and short names. The Registry assigns new transfers a full UUIDv7. Its
+v1 responses still expose the compatibility project code for immutable v3
+manifests and older clients. Saved transfer IDs and manifest hashes continue to
+resolve after the migration.
+
+An administrator can provision a named account with
+`POST /api/v1/admin/users` and bind a single-use invitation to its returned
+`user_id`. The resulting session can read and update its own `display_name`
+at `/api/v1/auth/profile`. Implicit guest sessions have no account UUID.
+Named invitations use the same existing project and transfer permissions.
+
 ## Materialized datasets
 
 The optional publication worker converts verified v3 transfers into
