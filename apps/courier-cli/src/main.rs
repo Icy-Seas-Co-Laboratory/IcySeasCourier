@@ -15,6 +15,7 @@ use courier_transfer::{
 };
 use uuid::Uuid;
 
+mod headless;
 mod retrieve;
 
 #[derive(Parser)]
@@ -93,6 +94,13 @@ enum Command {
         #[command(subcommand)]
         command: DatasetCommand,
     },
+    /// Manage Registry transfers from a durable headless workspace.
+    Registry {
+        #[arg(long)]
+        workspace: PathBuf,
+        #[command(subcommand)]
+        command: headless::Command,
+    },
 }
 
 #[derive(Subcommand)]
@@ -106,6 +114,9 @@ enum DatasetCommand {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Command::Registry { workspace, command } = &cli.command {
+        return headless::run(workspace, command, cli.json).await;
+    }
     if let Command::Restore {
         transport,
         destination,
@@ -202,7 +213,10 @@ async fn main() -> Result<()> {
         Command::Cancel { transfer_id } => {
             change(&store, transfer_id, TransferStatus::Cancelled, cli.json)?
         }
-        Command::Retrieve { .. } | Command::Restore { .. } | Command::Dataset { .. } => {
+        Command::Retrieve { .. }
+        | Command::Restore { .. }
+        | Command::Dataset { .. }
+        | Command::Registry { .. } => {
             unreachable!()
         }
     }

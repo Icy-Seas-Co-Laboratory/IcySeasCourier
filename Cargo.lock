@@ -1358,9 +1358,12 @@ name = "courier-ffi"
 version = "0.4.1"
 dependencies = [
  "courier-core",
+ "courier-registry",
  "courier-transfer",
  "serde",
  "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1384,15 +1387,19 @@ dependencies = [
  "bytes",
  "chrono",
  "courier-core",
+ "courier-pack",
  "courier-transfer",
  "futures-util",
+ "keyring",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "url",
  "uuid",
 ]
 

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::{
@@ -31,6 +31,12 @@ impl TransferStore {
         let store = Self { conn };
         store.migrate()?;
         Ok(store)
+    }
+
+    /// Observe existing state without running migrations or requesting a write lock.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self { conn })
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -315,6 +321,33 @@ impl TransferStore {
         let mut stmt = self.conn.prepare("SELECT id,transfer_id,relative_path,absolute_path,size,mtime_ns,sha256,status,bytes_completed,hash_algorithm FROM files WHERE transfer_id=?1 ORDER BY relative_path")?;
         let rows = stmt.query_map([transfer_id.to_string()], row_to_file)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Count confirmed logical bytes. Compressed packs contribute their logical
+    /// size only when their files are marked uploaded.
+    pub fn confirmed_logical_bytes(&self, transfer_id: Uuid) -> Result<u64> {
+        self.conn
+            .query_row(
+                "WITH confirmed AS (
+                    SELECT p.object_id, SUM(p.source_length) AS bytes
+                    FROM transport_parts p
+                    JOIN transport_objects o ON o.id=p.object_id
+                    WHERE o.transfer_id=?1 AND o.kind='file' AND p.status='complete'
+                    GROUP BY p.object_id
+                 )
+                 SELECT COALESCE(SUM(CASE
+                     WHEN f.status='uploaded' THEN f.size
+                     WHEN o.kind='file' THEN MIN(f.size, COALESCE(c.bytes, 0))
+                     ELSE f.bytes_completed END), 0)
+                 FROM files f
+                 LEFT JOIN transport_members m ON m.file_id=f.id
+                 LEFT JOIN transport_objects o ON o.id=m.object_id AND o.transfer_id=f.transfer_id
+                 LEFT JOIN confirmed c ON c.object_id=o.id
+                 WHERE f.transfer_id=?1",
+                [transfer_id.to_string()],
+                |row| row.get(0),
+            )
             .map_err(Into::into)
     }
 

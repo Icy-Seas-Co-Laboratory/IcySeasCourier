@@ -17,9 +17,9 @@ use courier_core::{
 };
 use courier_pack::{PackError, PackOptions, encode_pack, plan_packs};
 use courier_registry::{
-    ManifestSnapshotContext, ManifestTransportPlan, RegistryClient, RegistryDownloadDataset,
-    RegistryDownloadPlan, RegistryInvitationPurpose, RegistryMultipartStore, RegistryObjectBinding,
-    RegistryProject, RegistryUser,
+    ManifestTransportPlan, RegistryClient, RegistryDownloadDataset, RegistryDownloadPlan,
+    RegistryInvitationPurpose, RegistryProject, RegistryUser,
+    upload::{PreparedRegistryUpload, prepare_registry_transfer},
 };
 use courier_transfer::{
     MultipartLimits, PartUploadEvent, UploadError, UploadObserver, complete_uploaded_file,
@@ -2702,7 +2702,7 @@ fn run_upload(
         .map(|file| (file.id, file))
         .collect::<HashMap<_, _>>();
     let confirmed = Arc::new(AtomicU64::new(0));
-    let result: Result<(), String> = tauri::async_runtime::block_on(async {
+    let result: Result<Option<TransferStatus>, String> = tauri::async_runtime::block_on(async {
         let base_url = match store.transfer_registry(transfer_id).map_err(display)? {
             Some(value) => normalize_registry_url(&value)?,
             None => configured_registry_url(&store)?,
@@ -2736,110 +2736,33 @@ fn run_upload(
             transfer.original_bytes,
             "Registering dataset and immutable manifest",
         );
-        let project_reference = transfer
-            .project_id
-            .as_deref()
-            .ok_or_else(|| "Transfer has no Registry project".to_string())?;
-        let source_name = transfer
-            .source_root
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("dataset");
-        let server_transfer_id = match &transfer.server_transfer_id {
-            Some(id) => id.clone(),
-            None => {
-                let registered = client
-                    .register_transfer(
-                        &transfer,
-                        project_reference,
-                        source_name,
-                        files
-                            .first()
-                            .map(|file| file.hash_algorithm)
-                            .unwrap_or_default(),
-                    )
-                    .await
-                    .map_err(display)?;
-                store
-                    .bind_registry_transfer(transfer.id, &registered.public_id)
-                    .map_err(display)?;
-                registered.public_id
+        let prepared = prepare_registry_transfer(
+            &store,
+            &client,
+            &transfer,
+            &files,
+            ManifestTransportPlan {
+                objects: &transport_objects,
+                members: &transport_members,
+            },
+        )
+        .await
+        .map_err(display)?;
+        let (server_transfer_id, remote, completed_objects) = match prepared {
+            PreparedRegistryUpload::AlreadyFinalized(remote) => {
+                return Ok(match remote.status.as_str() {
+                    "verifying" => Some(TransferStatus::Verifying),
+                    "complete" => Some(TransferStatus::Complete),
+                    "failed" => Some(TransferStatus::Failed),
+                    _ => None,
+                });
             }
+            PreparedRegistryUpload::Multipart {
+                server_transfer_id,
+                remote,
+                completed_objects,
+            } => (server_transfer_id, remote, completed_objects),
         };
-        let manifest_snapshot = match store.manifest_snapshot(transfer_id).map_err(display)? {
-            Some(snapshot) => snapshot,
-            None => {
-                // Older local transfers did not persist their manifest. Fetch
-                // the version recorded when the Registry transfer was created
-                // so upgrading Courier does not change its immutable digest.
-                let remote_status = client
-                    .transfer_status(&server_transfer_id)
-                    .await
-                    .map_err(display)?;
-                let registered_version = match remote_status.courier_version {
-                    Some(version) => version,
-                    None if remote_status.manifest_sha256.is_none() => {
-                        env!("CARGO_PKG_VERSION").to_string()
-                    }
-                    None => {
-                        return Err(
-                            "This Registry does not report the transfer's original Courier version. Update the Registry before resuming this older transfer.".into(),
-                        );
-                    }
-                };
-                let project_code = client
-                    .manifest_project_code(project_reference)
-                    .await
-                    .map_err(display)?;
-                let candidate = client
-                    .build_manifest_snapshot(
-                        &transfer,
-                        &files,
-                        ManifestTransportPlan {
-                            objects: &transport_objects,
-                            members: &transport_members,
-                        },
-                        ManifestSnapshotContext {
-                            server_transfer_id: &server_transfer_id,
-                            project_code: &project_code,
-                            source_name,
-                            courier_version: &registered_version,
-                        },
-                    )
-                    .map_err(display)?;
-                store
-                    .ensure_manifest_snapshot(transfer_id, &candidate)
-                    .map_err(display)?
-            }
-        };
-        let receipt = client
-            .submit_manifest(&server_transfer_id, &manifest_snapshot)
-            .await
-            .map_err(display)?;
-        for local in &transport_objects {
-            let registered = receipt
-                .transport_objects
-                .iter()
-                .find(|object| object.id == local.id)
-                .ok_or_else(|| format!("Registry omitted transport object {}", local.id))?;
-            store
-                .bind_registry_object(local.id, registered.id, &registered.object_key)
-                .map_err(display)?;
-        }
-        let bindings = transport_objects
-            .iter()
-            .map(|object| {
-                let (server_object_id, object_key) = store
-                    .registry_object_binding(object.id)
-                    .map_err(display)?
-                    .ok_or_else(|| format!("Registry binding missing for {}", object.id))?;
-                Ok(RegistryObjectBinding {
-                    server_object_id,
-                    object_key,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let remote = RegistryMultipartStore::new(client.clone(), &server_transfer_id, bindings);
         remote
             .set_pause_flag(Some(pause.clone()))
             .map_err(display)?;
@@ -2848,11 +2771,10 @@ fn run_upload(
                 .iter()
                 .filter(|member| member.object_id == object.id)
                 .collect::<Vec<_>>();
-            if object_members.iter().all(|member| {
-                files_by_id
-                    .get(&member.file_id)
-                    .is_some_and(|file| file.status == FileStatus::Uploaded)
-            }) {
+            if completed_objects.contains(&object.id) {
+                for member in &object_members {
+                    store.mark_file_uploaded(member.file_id).map_err(display)?;
+                }
                 record_diagnostic(
                     &app,
                     "info",
@@ -3070,29 +2992,43 @@ fn run_upload(
             .finalize_transfer(&server_transfer_id)
             .await
             .map_err(display)?;
-        Ok(())
+        Ok(None)
     });
 
     if let Ok(mut objects) = app.state::<RuntimeState>().live_objects.lock() {
         objects.remove(&transfer_id);
     }
     match result {
-        Ok(()) => {
+        Ok(remote_status) => {
             store
                 .transition(transfer_id, TransferStatus::Finalizing)
                 .map_err(display)?;
+            if let Some(status) = remote_status {
+                store
+                    .reconcile_registry_status(transfer_id, status)
+                    .map_err(display)?;
+                if status == TransferStatus::Complete {
+                    remove_pack_cache(&store, transfer_id);
+                }
+            }
             emit_status(
                 &app,
                 transfer_id,
                 transfer.original_bytes,
                 transfer.original_bytes,
-                "finalizing",
+                match remote_status {
+                    Some(TransferStatus::Verifying) => "verifying",
+                    Some(TransferStatus::Complete) => "complete",
+                    Some(TransferStatus::Failed) => "failed",
+                    _ => "finalizing",
+                },
             );
             record_diagnostic(
                 &app,
                 "info",
                 format!(
-                    "Upload finished for local transfer {transfer_id}; Registry verification is pending"
+                    "Upload confirmed for local transfer {transfer_id}; Registry status {}",
+                    remote_status.unwrap_or(TransferStatus::Finalizing)
                 ),
             );
         }

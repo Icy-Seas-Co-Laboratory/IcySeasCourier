@@ -23,6 +23,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+pub mod upload;
+
+pub mod headless;
+
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
     #[error("Registry request failed: {0}")]
