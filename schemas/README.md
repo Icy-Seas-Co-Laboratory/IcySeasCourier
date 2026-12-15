@@ -8,3 +8,6 @@ Manifest v3 separates logical files from upload objects. Its `transport_objects`
 
 Every logical-file digest is an explicit `{algorithm, value}` pair supporting
 `sha256`, `xxhash3` (128-bit XXH3), and `blake3`. Versions 1 and 2 are rejected.
+
+The [portable dataset folder v1 contract](portable-dataset-v1.md) describes how
+Courier exports restored files, their logical inventory, and provenance.

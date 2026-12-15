@@ -1,5 +1,6 @@
 //! Reusable transfer engine for Icy Seas Courier.
 
+pub mod dataset;
 pub mod db;
 pub mod error;
 pub mod events;
