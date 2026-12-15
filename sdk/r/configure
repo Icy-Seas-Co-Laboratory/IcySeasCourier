@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+
+case "$(uname -s)" in
+    Darwin) library_name=libcourier_ffi.dylib; loader_flags= ;;
+    Linux) library_name=libcourier_ffi.so; loader_flags=-ldl ;;
+    MINGW*|MSYS*|CYGWIN*) library_name=courier_ffi.dll; loader_flags= ;;
+    *)
+        printf '%s\n' "Courier's R package supports macOS, Linux, and Windows." >&2
+        exit 1
+        ;;
+esac
+
+package_dir=$(pwd -P)
+if [ -n "${COURIER_FFI_LIBRARY:-}" ]; then
+    library=$COURIER_FFI_LIBRARY
+else
+    workspace=${COURIER_WORKSPACE:-../..}
+    if [ ! -f "$workspace/Cargo.toml" ] || [ ! -d "$workspace/crates/courier-ffi" ]; then
+        printf '%s\n' "Set COURIER_WORKSPACE to a Courier checkout or COURIER_FFI_LIBRARY to the native library." >&2
+        exit 1
+    fi
+    target_dir=${CARGO_TARGET_DIR:-target}
+    library=$(
+        cd "$workspace"
+        cargo build --locked --release -p courier-ffi --target-dir "$target_dir" >&2
+        cd "$target_dir"
+        printf '%s/release/%s\n' "$(pwd -P)" "$library_name"
+    )
+fi
+
+if [ ! -f "$library" ]; then
+    printf '%s\n' "Courier's native library was not found. Supply a matching COURIER_FFI_LIBRARY." >&2
+    exit 1
+fi
+
+mkdir -p "$package_dir/inst/ffi"
+cp "$library" "$package_dir/inst/ffi/$library_name"
+printf 'PKG_LIBS = %s\n' "$loader_flags" > "$package_dir/src/Makevars"

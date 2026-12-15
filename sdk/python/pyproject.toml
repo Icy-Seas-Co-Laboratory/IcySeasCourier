@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77", "wheel>=0.44"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "icyseas-courier"
+version = "0.7.0"
+description = "Python bindings for the Courier transfer engine"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: System :: Archiving",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+icyseas_courier = ["py.typed"]

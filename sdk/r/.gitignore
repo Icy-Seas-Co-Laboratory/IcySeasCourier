@@ -1,0 +1,6 @@
+/inst/ffi/
+/src/Makevars
+/src/*.o
+/src/*.so
+/src/*.dll
+/src/*.dylib

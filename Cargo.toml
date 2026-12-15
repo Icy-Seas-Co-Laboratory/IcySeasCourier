@@ -3,6 +3,7 @@ members = [
   "apps/courier-cli",
   "apps/courier-desktop/src-tauri",
   "crates/courier-core",
+  "crates/courier-ffi",
   "crates/courier-pack",
   "crates/courier-registry",
   "crates/courier-transfer",

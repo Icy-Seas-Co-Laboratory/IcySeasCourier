@@ -1354,6 +1354,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "courier-ffi"
+version = "0.4.1"
+dependencies = [
+ "courier-core",
+ "courier-transfer",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "courier-pack"
 version = "0.4.1"
 dependencies = [

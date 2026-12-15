@@ -72,6 +72,8 @@ The console also provides **Server / raw S3 commands** for an administrator to s
 
 Add `--portable` to `courier retrieve` or `courier restore` to publish a dataset folder with the original files under `data/`, a hash inventory, the v3 source manifest, and a restoration receipt. [Portable dataset folder format](schemas/portable-dataset-v1.md)
 
+The Python and R SDKs call the Rust restore and verification engine directly. See the [Python SDK](sdk/python/README.md) and [R SDK](sdk/r/README.md) for installation and examples.
+
 Use `--state-db ./courier.db` for an isolated development database and `--json` for automation.
 
 ## Development
