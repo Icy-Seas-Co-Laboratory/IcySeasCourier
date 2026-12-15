@@ -200,3 +200,28 @@ fn catalog_rejects_unsafe_paths() {
         assert!(!temp.path().join("manifest.json").exists());
     }
 }
+
+#[test]
+fn catalog_rejects_unlisted_staged_files() {
+    let temp = tempfile::tempdir().unwrap();
+    create_files(temp.path());
+    fs::write(temp.path().join("data/leftover"), b"not in this transfer").unwrap();
+    let error = write_metadata(temp.path(), &source_manifest(), None).unwrap_err();
+    assert!(error.to_string().contains("unlisted entry"), "{error}");
+    assert!(!temp.path().join("manifest.json").exists());
+}
+
+#[test]
+fn verify_compares_catalog_identity_to_source() {
+    let temp = tempfile::tempdir().unwrap();
+    create_files(temp.path());
+    let mut catalog = write_metadata(temp.path(), &source_manifest(), None).unwrap();
+    catalog.project = "P99999".into();
+    fs::write(
+        temp.path().join("manifest.json"),
+        serde_json::to_vec(&catalog).unwrap(),
+    )
+    .unwrap();
+    let error = verify(temp.path()).unwrap_err();
+    assert!(error.to_string().contains("identity differs"), "{error}");
+}

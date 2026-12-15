@@ -219,6 +219,12 @@ pub fn write_metadata(
         original_bytes = add_size(original_bytes, file.size)?;
         previous = Some(&file.path);
     }
+    let paths = source
+        .files
+        .iter()
+        .map(|file| Path::new(&file.path))
+        .collect();
+    verify_tree(root, &paths)?;
     inventory.sync_all()?;
 
     let inventory_sha256 = hex::encode(inventory_digest.finalize());
@@ -290,9 +296,18 @@ pub fn inspect(root: &Path) -> Result<DatasetManifest> {
 /// Verify the inventory, archived source manifest, receipt and materialized files.
 pub fn verify(root: &Path) -> Result<DatasetManifest> {
     let manifest = inspect(root)?;
-    let source = regular_file(root, "provenance/source-manifest-v3.json")?;
-    if digest_file(&source, HashAlgorithm::Sha256)? != manifest.source_manifest_sha256 {
+    let source = fs::read(regular_file(root, "provenance/source-manifest-v3.json")?)?;
+    if hex::encode(Sha256::digest(&source)) != manifest.source_manifest_sha256 {
         return Err(invalid("source manifest digest differs from catalog"));
+    }
+    let source: SourceManifest = serde_json::from_slice(&source)?;
+    if source.schema != "icy-seas-transfer-manifest"
+        || source.version != 3
+        || source.transfer_id != manifest.source_transfer_id
+        || source.project != manifest.project
+        || source.source.name != manifest.source_name
+    {
+        return Err(invalid("source manifest identity differs from catalog"));
     }
     let receipt: Receipt =
         serde_json::from_reader(File::open(regular_file(root, "provenance/receipt.json")?)?)?;
@@ -313,20 +328,18 @@ pub fn verify(root: &Path) -> Result<DatasetManifest> {
     let mut inventory = BufReader::new(File::open(regular_file(root, "files.jsonl")?)?);
     let mut line = Vec::new();
     let mut digest = Sha256::new();
-    let mut paths = HashSet::new();
-    let mut previous: Option<String> = None;
+    let mut paths = Vec::new();
     let mut original_bytes = 0;
     while inventory.read_until(b'\n', &mut line)? != 0 {
         let record: InventoryEntry = serde_json::from_slice(&line)?;
-        validate_entry(&record, previous.as_deref())?;
+        validate_entry(&record, paths.last().map(String::as_str))?;
         if entry_bytes(&record)? != line {
             return Err(invalid("inventory row uses a noncanonical encoding"));
         }
         digest.update(&line);
         verify_entry(root, &record)?;
         original_bytes = add_size(original_bytes, record.size)?;
-        previous = Some(record.path.clone());
-        paths.insert(PathBuf::from(record.path));
+        paths.push(record.path);
         line.clear();
     }
     if hex::encode(digest.finalize()) != manifest.inventory_sha256
@@ -335,6 +348,11 @@ pub fn verify(root: &Path) -> Result<DatasetManifest> {
     {
         return Err(invalid("inventory differs from catalog"));
     }
+    verify_tree(root, &paths.iter().map(Path::new).collect())?;
+    Ok(manifest)
+}
+
+fn verify_tree(root: &Path, paths: &HashSet<&Path>) -> Result<()> {
     let data_root = root.join("data");
     if !fs::symlink_metadata(&data_root)?.is_dir() {
         return Err(invalid("expected a data directory"));
@@ -351,5 +369,5 @@ pub fn verify(root: &Path) -> Result<DatasetManifest> {
             }
         }
     }
-    Ok(manifest)
+    Ok(())
 }
