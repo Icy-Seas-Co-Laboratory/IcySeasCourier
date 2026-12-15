@@ -915,6 +915,7 @@ def create_download_plan(
         dataset=downloadable_dataset(transfer),
         expires_in_seconds=storage.url_lifetime,
         manifest=transfer.manifest,
+        manifest_sha256=transfer.manifest_sha256,
         objects=objects,
     )
 

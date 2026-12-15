@@ -115,6 +115,8 @@
   let inventoryCommandRunning = false;
   let downloads: DownloadDataset[] = [];
   let selectedDownloadId = "";
+  let portableDownload = false;
+  let activePortableDownload = false;
   let downloadProgress: DownloadProgressEvent | null = null;
   let downloadResult: DownloadResult | null = null;
   let downloadDestination = "";
@@ -530,6 +532,7 @@
     const selected = await open({ directory: true, multiple: false, title: "Choose where to save this dataset" });
     if (typeof selected !== "string") return;
     selectedDownloadId = dataset.transfer_id;
+    activePortableDownload = portableDownload;
     downloadDestination = selected;
     downloadProgress = null;
     downloadResult = null;
@@ -554,6 +557,7 @@
       downloadResult = await invoke<DownloadResult>("download_dataset", {
         transferId: selectedDownloadId,
         destinationDirectory: downloadDestination,
+        portable: activePortableDownload,
       });
       step = "download-complete";
       activityDestination = step;
@@ -1058,6 +1062,7 @@
         {#if downloads.length === 0}
           <div class="empty">No verified datasets are currently available in the authorized project. Use Refresh datasets after a transfer has completed verification.</div>
         {:else}
+          <label class="preference-toggle"><input type="checkbox" bind:checked={portableDownload} disabled={busy} /><span><strong>Save as a portable dataset folder</strong><small>Include a verified inventory and provenance.</small></span></label>
           <div class="download-list">
             {#each downloads as dataset}
               <article class="download-card">

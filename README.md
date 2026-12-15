@@ -70,6 +70,8 @@ For a headless machine, build the CLI with `cargo build --release -p courier-cli
 
 The console also provides **Server / raw S3 commands** for an administrator to share short-lived download links. Its command downloads the transport objects and manifest, then runs `courier restore --transport <transport-directory> --destination <new-directory>` to reconstruct and verify the original files. The recipient needs a Courier CLI build that includes `restore`, and must run the command before the links expire. The manifest and links give access to the dataset, so share the command securely.
 
+Add `--portable` to `courier retrieve` or `courier restore` to publish a dataset folder with the original files under `data/`, a hash inventory, the v3 source manifest, and a restoration receipt. [Portable dataset folder format](schemas/portable-dataset-v1.md)
+
 Use `--state-db ./courier.db` for an isolated development database and `--json` for automation.
 
 ## Development

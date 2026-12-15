@@ -368,6 +368,7 @@ def test_download_invitation_is_read_only_and_lists_verified_project_datasets(
     plan = client.post(f"/api/v1/downloads/{created['public_id']}", headers=headers)
     assert plan.status_code == 200
     assert plan.json()["manifest"] == manifest
+    assert plan.json()["manifest_sha256"] == "1" * 64
     assert plan.json()["objects"][0]["url"] is None
     authorization = client.post(
         f"/api/v1/downloads/{created['public_id']}/objects/{object_id}/authorize",

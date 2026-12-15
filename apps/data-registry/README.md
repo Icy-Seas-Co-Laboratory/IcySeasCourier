@@ -98,6 +98,19 @@ From the repository root, the local vertical slice is:
 
 The smoke test creates a project and single-use invitation, exchanges it for a scoped Courier session, submits an immutable manifest, uploads one real part directly to SeaweedFS, completes the multipart object, and finalizes the transfer. FastAPI handles only metadata and authorization. The host gateway defaults to `http://127.0.0.1:8020`; set `REGISTRY_PORT` to change it. Registry remains private on container port 8010.
 
+The portable restore integration test exercises an accepted multipart part whose ETag was
+never saved locally. It reopens SQLite, resumes through the Registry, waits for independent
+verification, and restores packed and standalone files to a portable folder. On the
+development stack, supply upload and download invitations for the same test project in
+`COURIER_TEST_INVITATION` and `COURIER_TEST_DOWNLOAD_INVITATION`, then run from the
+repository root:
+
+```bash
+cargo test -p courier-cli --test live_portable -- --ignored
+```
+
+Set `COURIER_REGISTRY_URL` if the development stack uses a different URL.
+
 The desktop uses these Registry APIs and stores rotating credentials in the operating system vault while preserving non-secret recovery state in SQLite.
 
 Production configuration refuses the documented development admin key, token pepper, and SeaweedFS credentials, and it requires HTTPS. Supply unique secrets through the deployment environment. Authentication, administration, and general client API routes use a bounded, process-local sliding-window rate limiter; this intentionally matches Courier's single-process deployment model. Configure its request rates and maximum tracked clients with `REGISTRY_AUTHENTICATION_REQUESTS_PER_MINUTE`, `REGISTRY_ADMIN_AUTHENTICATION_REQUESTS_PER_MINUTE`, `REGISTRY_ADMIN_REQUESTS_PER_MINUTE`, `REGISTRY_CLIENT_REQUESTS_PER_MINUTE`, and `REGISTRY_RATE_LIMIT_MAXIMUM_CLIENTS`.

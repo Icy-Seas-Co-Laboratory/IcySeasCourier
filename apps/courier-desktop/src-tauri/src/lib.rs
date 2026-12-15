@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -13,9 +13,9 @@ use std::{
 use courier_core::{
     FileRecord, FileStatus, HashAlgorithm, InventoryOptions, RegistrySessionRecord, RetryPolicy,
     Transfer, TransferStatus, TransferStore, TransportMemberRecord, TransportObjectKind,
-    TransportObjectRecord, digest_file, inventory_transfer_observed,
+    TransportObjectRecord, inventory_transfer_observed,
 };
-use courier_pack::{PackError, PackOptions, decode_pack, encode_pack, plan_packs};
+use courier_pack::{PackError, PackOptions, encode_pack, plan_packs};
 use courier_registry::{
     ManifestSnapshotContext, ManifestTransportPlan, RegistryClient, RegistryDownloadDataset,
     RegistryDownloadPlan, RegistryInvitationPurpose, RegistryMultipartStore, RegistryObjectBinding,
@@ -23,7 +23,13 @@ use courier_registry::{
 };
 use courier_transfer::{
     MultipartLimits, PartUploadEvent, UploadError, UploadObserver, complete_uploaded_file,
-    plan_parts, upload_missing_parts_observed,
+    plan_parts,
+    restore::{
+        Manifest as DownloadManifest, ensure_directory, existing_portable_dataset,
+        finish_portable_stage, publish_directory, publish_portable_directory, restore_object,
+        restored_file_matches,
+    },
+    upload_missing_parts_observed,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -212,32 +218,6 @@ struct DeviceAccessStatus {
     biometric_available: bool,
     biometric_label: &'static str,
     authentication_required: bool,
-}
-
-#[derive(Deserialize)]
-struct DownloadManifest {
-    files: Vec<DownloadManifestFile>,
-}
-
-#[derive(Deserialize)]
-struct DownloadManifestFile {
-    path: String,
-    size: u64,
-    mtime: chrono::DateTime<chrono::Utc>,
-    digest: DownloadDigest,
-    transport: DownloadTransport,
-}
-
-#[derive(Deserialize)]
-struct DownloadDigest {
-    algorithm: HashAlgorithm,
-    value: String,
-}
-
-#[derive(Deserialize)]
-struct DownloadTransport {
-    object_id: Uuid,
-    member_index: u32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1096,59 +1076,12 @@ async fn current_authorization(
     .map_err(|error| format!("Session lookup failed: {error}"))?
 }
 
-fn safe_relative_path(root: &Path, value: &str) -> Result<PathBuf, String> {
-    if value.is_empty() || value.contains('\\') {
-        return Err(format!("Manifest contains an unsafe path: {value}"));
-    }
-    let path = Path::new(value);
-    if path
-        .components()
-        .any(|component| !matches!(component, std::path::Component::Normal(_)))
-    {
-        return Err(format!("Manifest contains an unsafe path: {value}"));
-    }
-    Ok(root.join(path))
-}
-
 fn safe_dataset_name(source_name: &str, transfer_id: &str) -> String {
     let candidate = Path::new(source_name);
     match (candidate.file_name(), candidate.components().count()) {
         (Some(name), 1) if !name.is_empty() => name.to_string_lossy().into_owned(),
         _ => transfer_id.to_owned(),
     }
-}
-
-fn validate_download_manifest(manifest: &DownloadManifest) -> Result<(), String> {
-    let mut paths = HashSet::new();
-    for file in &manifest.files {
-        safe_relative_path(Path::new("."), &file.path)?;
-        if !paths.insert(file.path.to_lowercase()) {
-            return Err(format!(
-                "Manifest contains a duplicate or case-colliding path: {}",
-                file.path
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn verify_restored_file(path: &Path, file: &DownloadManifestFile) -> Result<(), String> {
-    let metadata = path.metadata().map_err(display)?;
-    if metadata.len() != file.size {
-        return Err(format!("Restored size mismatch for {}", file.path));
-    }
-    let actual = digest_file(path, file.digest.algorithm).map_err(display)?;
-    if actual != file.digest.value {
-        return Err(format!("Restored digest mismatch for {}", file.path));
-    }
-    filetime::set_file_mtime(
-        path,
-        filetime::FileTime::from_unix_time(
-            file.mtime.timestamp(),
-            file.mtime.timestamp_subsec_nanos(),
-        ),
-    )
-    .map_err(display)
 }
 
 fn emit_download_progress(
@@ -1176,27 +1109,34 @@ async fn restore_download_plan(
     client: &RegistryClient,
     plan: &RegistryDownloadPlan,
     partial: &Path,
+    portable: bool,
     pause: Arc<AtomicBool>,
 ) -> Result<(u64, u64), String> {
     let manifest: DownloadManifest =
         serde_json::from_value(plan.manifest.clone()).map_err(display)?;
-    validate_download_manifest(&manifest)?;
     if manifest.files.len() as u64 != plan.dataset.file_count {
         return Err("Download manifest file count does not match the verified dataset".into());
     }
-
+    let mut by_object = manifest.files_by_object().map_err(display)?;
+    let data = if portable {
+        let data = partial.join("data");
+        ensure_directory(&data).map_err(display)?;
+        data
+    } else {
+        if manifest.files.iter().any(|file| {
+            let path = file.path.to_lowercase();
+            path == ".courier-transport"
+                || path.starts_with(".courier-transport/")
+                || path == "courier-metadata"
+                || path == "courier-metadata/manifest.json"
+                || path.starts_with("courier-metadata/manifest.json/")
+        }) {
+            return Err("Dataset paths overlap with legacy download metadata. Use the portable dataset folder option.".into());
+        }
+        partial.to_path_buf()
+    };
     let cache = partial.join(".courier-transport");
-    fs::create_dir_all(&cache).map_err(display)?;
-    let mut by_object: HashMap<Uuid, Vec<&DownloadManifestFile>> = HashMap::new();
-    for file in &manifest.files {
-        by_object
-            .entry(file.transport.object_id)
-            .or_default()
-            .push(file);
-    }
-    for files in by_object.values_mut() {
-        files.sort_by_key(|file| file.transport.member_index);
-    }
+    ensure_directory(&cache).map_err(display)?;
 
     let mut received_total = 0_u64;
     let mut restored = 0_u64;
@@ -1219,10 +1159,20 @@ async fn restore_download_plan(
                 object.transport_bytes.unwrap_or(0)
             ),
         );
+        let cache_path = cache.join(object.object_id.to_string());
+        let has_cache = match fs::symlink_metadata(&cache_path) {
+            Ok(metadata) if metadata.is_file() => true,
+            Ok(_) => return Err("The existing Courier download cache entry is not a file".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(display(error)),
+        };
         if expected_files
             .iter()
-            .all(|file| restored_file_matches(partial, file))
+            .all(|file| restored_file_matches(&data, file))
         {
+            if has_cache {
+                fs::remove_file(&cache_path).map_err(display)?;
+            }
             restored = restored.saturating_add(expected_files.len() as u64);
             received_total = received_total.saturating_add(object.transport_bytes.unwrap_or(0));
             emit_download_progress(
@@ -1244,7 +1194,6 @@ async fn restore_download_plan(
         let url = authorization
             .url
             .ok_or_else(|| "Registry omitted the authorized object URL".to_string())?;
-        let cache_path = cache.join(object.object_id.to_string());
         let before = received_total;
         let app_for_progress = app.clone();
         let transfer_for_progress = plan.dataset.transfer_id.clone();
@@ -1282,99 +1231,17 @@ async fn restore_download_plan(
             ));
         }
         received_total = received_total.saturating_add(received);
-        match object.kind.as_str() {
-            "file" => {
-                if expected_files.len() != 1 || expected_files[0].transport.member_index != 0 {
-                    return Err(format!(
-                        "Standalone object {} has invalid membership",
-                        object.object_id
-                    ));
-                }
-                let file = expected_files[0];
-                record_diagnostic(
-                    app,
-                    "info",
-                    format!("Restoring and verifying downloaded file: {}", file.path),
-                );
-                let destination = safe_relative_path(partial, &file.path)?;
-                if let Some(parent) = destination.parent() {
-                    fs::create_dir_all(parent).map_err(display)?;
-                }
-                fs::copy(&cache_path, &destination).map_err(display)?;
-                verify_restored_file(&destination, file)?;
-                restored = restored.saturating_add(1);
-                emit_download_progress(app, plan, received_total, restored, file.path.clone());
-            }
-            "pack" => {
-                let mut seen = 0_usize;
-                decode_pack(
-                    File::open(&cache_path).map_err(display)?,
-                    |header, reader| {
-                        let file = expected_files.get(seen).ok_or_else(|| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "pack has extra members",
-                            )
-                        })?;
-                        record_diagnostic(
-                            app,
-                            "info",
-                            format!("Restoring and verifying downloaded file: {}", file.path),
-                        );
-                        if header.path != file.path
-                            || header.size != file.size
-                            || header.digest_algorithm != file.digest.algorithm
-                            || header.digest != file.digest.value
-                            || file.transport.member_index as usize != seen
-                        {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "pack member does not match the immutable manifest",
-                            )
-                            .into());
-                        }
-                        let destination =
-                            safe_relative_path(partial, &file.path).map_err(|error| {
-                                std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-                            })?;
-                        if let Some(parent) = destination.parent() {
-                            fs::create_dir_all(parent)?;
-                        }
-                        let mut output = File::create(&destination)?;
-                        let copied = std::io::copy(reader, &mut output)?;
-                        if copied != file.size {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "pack member size mismatch",
-                            )
-                            .into());
-                        }
-                        verify_restored_file(&destination, file).map_err(|error| {
-                            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-                        })?;
-                        seen += 1;
-                        Ok(())
-                    },
-                )
-                .map_err(display)?;
-                if seen != expected_files.len() {
-                    return Err(format!(
-                        "Pack {} omitted manifest members",
-                        object.object_id
-                    ));
-                }
-                restored = restored.saturating_add(seen as u64);
-                let current = expected_files
-                    .last()
-                    .map(|file| file.path.clone())
-                    .unwrap_or_default();
-                emit_download_progress(app, plan, received_total, restored, current);
-            }
-            value => {
-                return Err(format!(
-                    "Unsupported Courier transport object kind: {value}"
-                ));
-            }
+        restore_object(&object.kind, &cache_path, &data, &expected_files, |file| {
+            record_diagnostic(
+                app,
+                "info",
+                format!("Restoring and verifying downloaded file: {}", file.path),
+            );
+        })
+        .map_err(display)?;
+        restored = restored.saturating_add(expected_files.len() as u64);
+        if let Some(file) = expected_files.last() {
+            emit_download_progress(app, plan, received_total, restored, file.path.clone());
         }
         fs::remove_file(&cache_path).map_err(display)?;
     }
@@ -1382,21 +1249,28 @@ async fn restore_download_plan(
         return Err("Download plan omitted one or more manifest files".into());
     }
     fs::remove_dir(&cache).map_err(display)?;
-    let metadata = partial.join("courier-metadata");
-    fs::create_dir_all(&metadata).map_err(display)?;
-    fs::write(
-        metadata.join("manifest.json"),
-        serde_json::to_vec_pretty(&plan.manifest).map_err(display)?,
-    )
-    .map_err(display)?;
+    if portable {
+        finish_portable_stage(partial, &plan.manifest, plan.manifest_sha256.as_deref())
+            .map_err(display)?;
+    } else {
+        let metadata = partial.join("courier-metadata");
+        ensure_directory(&metadata).map_err(display)?;
+        let manifest_path = metadata.join("manifest.json");
+        if fs::symlink_metadata(&manifest_path).is_ok_and(|metadata| !metadata.is_file()) {
+            return Err("The existing Courier download manifest is not a file".into());
+        }
+        fs::write(
+            manifest_path,
+            serde_json::to_vec_pretty(&plan.manifest).map_err(display)?,
+        )
+        .map_err(display)?;
+    }
     Ok((restored, received_total))
 }
 
-fn restored_file_matches(root: &Path, file: &DownloadManifestFile) -> bool {
-    let Ok(path) = safe_relative_path(root, &file.path) else {
-        return false;
-    };
-    path.is_file() && verify_restored_file(&path, file).is_ok()
+struct DownloadDestination {
+    directory: String,
+    portable: bool,
 }
 
 #[tauri::command]
@@ -1405,6 +1279,7 @@ async fn download_dataset(
     runtime: State<'_, RuntimeState>,
     transfer_id: String,
     destination_directory: String,
+    portable: Option<bool>,
 ) -> Result<DownloadResult, String> {
     let pause = Arc::new(AtomicBool::new(false));
     {
@@ -1423,7 +1298,10 @@ async fn download_dataset(
         runtime.session_gate.clone(),
         runtime.device_unlocked.clone(),
         transfer_id.clone(),
-        destination_directory,
+        DownloadDestination {
+            directory: destination_directory,
+            portable: portable.unwrap_or(false),
+        },
         pause,
     )
     .await;
@@ -1457,7 +1335,7 @@ async fn download_dataset_inner(
     session_gate: Arc<tokio::sync::Mutex<()>>,
     device_unlocked: Arc<AtomicBool>,
     transfer_id: String,
-    destination_directory: String,
+    target: DownloadDestination,
     pause: Arc<AtomicBool>,
 ) -> Result<DownloadResult, String> {
     record_diagnostic(
@@ -1486,34 +1364,46 @@ async fn download_dataset_inner(
     .await
     .map_err(|error| format!("Session lookup failed: {error}"))??;
     let plan = client.download_plan(&transfer_id).await.map_err(display)?;
-    let parent = PathBuf::from(destination_directory);
+    if plan.dataset.transfer_id != transfer_id {
+        return Err("Registry returned a different transfer".into());
+    }
+    let parent = PathBuf::from(target.directory);
     if !parent.is_dir() {
         return Err("Choose an existing destination folder".into());
     }
     let name = safe_dataset_name(&plan.dataset.source_name, &plan.dataset.transfer_id);
     let destination = parent.join(&name);
-    if destination.exists() {
+    if !target.portable && destination.exists() {
         return Err(format!(
             "A file or folder named {name} already exists at the destination"
         ));
     }
-    let partial = parent.join(format!(".{name}.courier-partial"));
-    match fs::symlink_metadata(&partial) {
-        Ok(metadata) if metadata.file_type().is_dir() => {}
-        Ok(_) => return Err("The existing Courier recovery path is not a directory".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&partial).map_err(display)?;
-        }
-        Err(error) => return Err(display(error)),
-    }
-    let restored = restore_download_plan(&app, &client, &plan, &partial, pause).await;
-    let (restored_files, transport_bytes) = match restored {
-        Ok(value) => value,
-        Err(error) => {
-            return Err(error);
-        }
+    let partial = if target.portable {
+        let identity = blake3::hash(transfer_id.as_bytes()).to_hex();
+        parent.join(format!(".{name}.courier-portable-{}", &identity[..16]))
+    } else {
+        parent.join(format!(".{name}.courier-partial"))
     };
-    fs::rename(&partial, &destination).map_err(display)?;
+    let registry_digest = plan.manifest_sha256.as_deref();
+    let existing = if target.portable {
+        existing_portable_dataset(&destination, &plan.manifest, registry_digest).map_err(display)?
+    } else {
+        None
+    };
+    let (restored_files, transport_bytes) = if let Some(existing) = existing {
+        (existing.file_count, 0)
+    } else {
+        ensure_directory(&partial).map_err(display)?;
+        let counts =
+            restore_download_plan(&app, &client, &plan, &partial, target.portable, pause).await?;
+        if target.portable {
+            publish_portable_directory(&partial, &destination, &plan.manifest, registry_digest)
+                .map_err(display)?;
+        } else {
+            publish_directory(&partial, &destination).map_err(display)?;
+        }
+        counts
+    };
     let result = DownloadResult {
         transfer_id: plan.dataset.transfer_id,
         destination: destination.to_string_lossy().into_owned(),
@@ -3795,38 +3685,6 @@ mod tests {
                 .mode()
                 & 0o777,
             0o600
-        );
-    }
-
-    #[test]
-    fn download_manifest_paths_are_strictly_relative_and_collision_safe() {
-        let root = Path::new("/tmp/courier-destination");
-        assert_eq!(
-            safe_relative_path(root, "casts/001.csv").unwrap(),
-            root.join("casts/001.csv")
-        );
-        for unsafe_path in ["../secret", "/absolute", "casts\\windows.csv", "./file"] {
-            assert!(safe_relative_path(root, unsafe_path).is_err());
-        }
-
-        let file = |path: &str| DownloadManifestFile {
-            path: path.into(),
-            size: 0,
-            mtime: chrono::Utc::now(),
-            digest: DownloadDigest {
-                algorithm: HashAlgorithm::Sha256,
-                value: "0".repeat(64),
-            },
-            transport: DownloadTransport {
-                object_id: Uuid::nil(),
-                member_index: 0,
-            },
-        };
-        assert!(
-            validate_download_manifest(&DownloadManifest {
-                files: vec![file("Data.csv"), file("data.csv")],
-            })
-            .is_err()
         );
     }
 

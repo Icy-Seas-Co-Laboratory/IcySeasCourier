@@ -107,6 +107,7 @@ pub struct RegistryDownloadPlan {
     pub dataset: RegistryDownloadDataset,
     pub expires_in_seconds: u64,
     pub manifest: serde_json::Value,
+    pub manifest_sha256: Option<String>,
     pub objects: Vec<RegistryDownloadObject>,
 }
 

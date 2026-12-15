@@ -12,10 +12,15 @@ aws-sdk-s3.workspace = true
 aws-smithy-runtime-api.workspace = true
 aws-smithy-types.workspace = true
 courier-core = { path = "../courier-core" }
+courier-pack = { path = "../courier-pack" }
+chrono.workspace = true
+filetime = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3.21"
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
-[dev-dependencies]
-serde_json.workspace = true
-tempfile = "3.21"
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }

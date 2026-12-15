@@ -74,6 +74,9 @@ enum Command {
         transfer: String,
         #[arg(long)]
         destination: PathBuf,
+        /// Restore into a portable dataset folder with an inventory and provenance.
+        #[arg(long)]
+        portable: bool,
     },
     /// Restore and verify previously downloaded raw transport objects.
     Restore {
@@ -81,7 +84,23 @@ enum Command {
         transport: PathBuf,
         #[arg(long)]
         destination: PathBuf,
+        /// Restore into a portable dataset folder with an inventory and provenance.
+        #[arg(long)]
+        portable: bool,
     },
+    /// Inspect or independently verify a portable dataset folder.
+    Dataset {
+        #[command(subcommand)]
+        command: DatasetCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum DatasetCommand {
+    /// Read the folder's identity and recorded inventory.
+    Inspect { folder: PathBuf },
+    /// Verify the inventory, evidence, and materialized files.
+    Verify { folder: PathBuf },
 }
 
 #[tokio::main]
@@ -90,17 +109,35 @@ async fn main() -> Result<()> {
     if let Command::Restore {
         transport,
         destination,
+        portable,
     } = &cli.command
     {
-        return retrieve::restore_local(transport, destination, cli.json);
+        return retrieve::restore_local(transport, destination, *portable, cli.json);
     }
     if let Command::Retrieve {
         registry,
         transfer,
         destination,
+        portable,
     } = &cli.command
     {
-        return retrieve::run(registry, transfer, destination, cli.json).await;
+        return retrieve::run(registry, transfer, destination, *portable, cli.json).await;
+    }
+    if let Command::Dataset { command } = &cli.command {
+        let (manifest, verified) = match command {
+            DatasetCommand::Inspect { folder } => (courier_core::dataset::inspect(folder)?, false),
+            DatasetCommand::Verify { folder } => (courier_core::dataset::verify(folder)?, true),
+        };
+        if cli.json {
+            println!("{}", serde_json::to_string(&manifest)?);
+        } else {
+            let action = if verified { "Verified" } else { "Found" };
+            println!(
+                "{action} dataset {} ({} files, {} bytes)",
+                manifest.dataset_id, manifest.file_count, manifest.original_bytes
+            );
+        }
+        return Ok(());
     }
     let db_path = cli.state_db.unwrap_or(default_db_path()?);
     if let Some(parent) = db_path.parent() {
@@ -165,7 +202,9 @@ async fn main() -> Result<()> {
         Command::Cancel { transfer_id } => {
             change(&store, transfer_id, TransferStatus::Cancelled, cli.json)?
         }
-        Command::Retrieve { .. } | Command::Restore { .. } => unreachable!(),
+        Command::Retrieve { .. } | Command::Restore { .. } | Command::Dataset { .. } => {
+            unreachable!()
+        }
     }
     Ok(())
 }

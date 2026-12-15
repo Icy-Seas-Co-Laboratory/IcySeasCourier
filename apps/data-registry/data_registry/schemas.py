@@ -245,6 +245,7 @@ class DownloadPlan(BaseModel):
     dataset: DownloadDatasetSummary
     expires_in_seconds: int
     manifest: dict
+    manifest_sha256: str | None = None
     objects: list[DownloadObject]
 
 

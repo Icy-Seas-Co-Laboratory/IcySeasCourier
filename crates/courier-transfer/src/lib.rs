@@ -3,6 +3,7 @@
 mod executor;
 mod planner;
 mod reconcile;
+pub mod restore;
 mod s3;
 mod store;
 
