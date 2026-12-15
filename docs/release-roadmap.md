@@ -90,4 +90,6 @@ Before freezing the new ID fields, test project and user renames, duplicate disp
 
 Roll out publication alongside the existing incoming namespace. Compare reconstructed inventories, byte counts, and digests with the original verification evidence. Retain v3 packages and their download plans during migration. Switch readers by project after a restore rehearsal and capacity check, and remove redundant intake copies only under an explicit retention policy.
 
+Use the [v3 dataset migration runbook](dataset-migration.md) for the deployment order, verification checks, and rollback procedure.
+
 Follow with project-scoped delivery to plankline-7 and read-only shares over published folders. Schedule OIDC, Gateway discovery, and independently managed endpoints after the storage and engine contracts have stabilized. The actual plankline-7 storage capacity, SeaweedFS behavior under the expected file count, and multi-worker PostgreSQL recovery still need live validation.

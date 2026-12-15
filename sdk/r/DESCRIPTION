@@ -1,12 +1,13 @@
 Package: courier
 Type: Package
-Title: Inspect and Restore Courier Datasets
-Version: 0.1.0
+Title: Transfer and Verify Courier Datasets
+Version: 0.8.0
 Authors@R: c(person("Icy Seas Co-Laboratory", role = c("aut", "cph")),
     person("Thomas Bryce", "Kelly", role = "cre", email = "tbrycekelly@gmail.com"))
-Description: Inspect portable Courier datasets, verify their inventories and
-    contents, and restore verified Courier v3 transport archives into portable
-    folders. Uses the Courier Rust library through a native binding.
+Description: Prepare, upload, and resume Courier transfers against an authorized
+    Data Registry. Inspect portable Courier datasets, verify their contents, and
+    restore Courier v3 transport archives. Uses the Courier Rust library through
+    a native binding.
 License: Apache License (>= 2)
 Encoding: UTF-8
 Imports: jsonlite

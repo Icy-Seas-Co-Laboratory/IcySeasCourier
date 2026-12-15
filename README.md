@@ -74,6 +74,22 @@ Add `--portable` to `courier retrieve` or `courier restore` to publish a dataset
 
 The Python and R SDKs call the Rust restore and verification engine directly. See the [Python SDK](sdk/python/README.md) and [R SDK](sdk/r/README.md) for installation and examples.
 
+For unattended Registry uploads on a headless host, use a private workspace and
+provide its invitation through the `COURIER_UPLOAD_INVITATION` environment variable.
+The `connect` command prints the available project IDs. Save the local transfer ID
+from `prepare` for resume and status checks.
+
+```bash
+courier registry --workspace ./courier-work connect --registry https://courier.example.org
+courier registry --workspace ./courier-work prepare ./casts --project <project-id>
+courier registry --workspace ./courier-work resume <local-transfer-id>
+courier registry --workspace ./courier-work status <local-transfer-id> --refresh
+```
+
+Subsequent processes reuse the workspace session and confirmed multipart state.
+`status` can read committed progress during an upload. Add `--refresh` when
+checking whether the Registry has independently verified the transfer.
+
 Use `--state-db ./courier.db` for an isolated development database and `--json` for automation.
 
 ## Development

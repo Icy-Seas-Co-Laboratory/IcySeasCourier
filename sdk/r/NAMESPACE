@@ -1,4 +1,8 @@
 useDynLib(courier, .registration = TRUE)
+export(courier_connect)
 export(courier_inspect)
+export(courier_prepare)
 export(courier_restore)
+export(courier_resume)
+export(courier_status)
 export(courier_verify)
