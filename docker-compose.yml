@@ -101,7 +101,7 @@ services:
       args:
         REGISTRY_BUILD_ID: ${REGISTRY_BUILD_ID:-}
     command: ["python", "-m", "data_registry.worker"]
-    environment:
+    environment: &registry-worker-environment
       REGISTRY_ENVIRONMENT: ${REGISTRY_ENVIRONMENT:-development}
       REGISTRY_DATABASE_URL: postgresql+psycopg://registry:${POSTGRES_PASSWORD:-registry}@postgres:5432/registry
       REGISTRY_ADMIN_API_KEY: ${REGISTRY_ADMIN_API_KEY:-development-only-change-me}
@@ -116,6 +116,26 @@ services:
       data-registry:
         condition: service_healthy
     restart: unless-stopped
+    networks:
+      - courier-backend
+
+  publication-worker:
+    profiles: ["publication"]
+    image: icy-seas-data-registry:dev
+    command: ["python", "-m", "data_registry.publication_worker"]
+    environment:
+      <<: *registry-worker-environment
+      REGISTRY_PUBLICATION_BACKEND: ${REGISTRY_PUBLICATION_BACKEND:-disabled}
+      REGISTRY_PUBLICATION_DISK_ROOT: /exports/published
+      REGISTRY_PUBLICATION_S3_PREFIX: ${REGISTRY_PUBLICATION_S3_PREFIX:-courier-materialized}
+    volumes:
+      - "${REGISTRY_EXPORT_PATH:-./exports}:/exports"
+    depends_on:
+      data-registry:
+        condition: service_healthy
+      ingest-worker:
+        condition: service_started
+    restart: on-failure
     networks:
       - courier-backend
 

@@ -231,6 +231,32 @@ class DownloadDatasetSummary(BaseModel):
     hash_algorithm: HashAlgorithm
 
 
+class DatasetPublicationStatus(ORMModel):
+    backend: Literal["disk", "seaweedfs"]
+    status: Literal["pending", "running", "published", "failed"]
+    attempt_count: int
+    error: str | None
+    manifest: dict | None
+    published_at: datetime | None
+
+
+class PublishedFileRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+
+    @field_validator("path")
+    @classmethod
+    def normalized_path(cls, value: str) -> str:
+        if ":" in value:
+            raise ValueError("path must be a normalized relative path")
+        return ManifestFile.safe_relative_path(value)
+
+
+class PublishedFileAuthorization(BaseModel):
+    url: str
+    size: int | None = None
+    expires_in_seconds: int
+
+
 class DownloadObject(BaseModel):
     object_id: uuid.UUID
     kind: str

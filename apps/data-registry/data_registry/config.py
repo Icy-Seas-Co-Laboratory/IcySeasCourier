@@ -1,6 +1,8 @@
 from functools import lru_cache
+from pathlib import Path
+from typing import Literal
 
-from pydantic import SecretStr, model_validator
+from pydantic import PositiveFloat, PositiveInt, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,9 +24,15 @@ class Settings(BaseSettings):
     s3_access_key_id: SecretStr = SecretStr("development")
     s3_secret_access_key: SecretStr = SecretStr("development")
     upload_url_lifetime_seconds: int = 900
-    verification_poll_seconds: float = 1.0
-    verification_lease_seconds: int = 300
-    verification_max_attempts: int = 3
+    verification_poll_seconds: PositiveFloat = 1.0
+    verification_lease_seconds: PositiveInt = 300
+    verification_max_attempts: PositiveInt = 3
+    publication_backend: Literal["disabled", "disk", "seaweedfs"] = "disabled"
+    publication_disk_root: Path = Path("/published")
+    publication_s3_prefix: str = "courier-materialized"
+    publication_poll_seconds: PositiveFloat = 5.0
+    publication_lease_seconds: PositiveInt = 300
+    publication_max_attempts: PositiveInt = 3
     hash_algorithm: str = "sha256"
     maximum_transfer_files: int = 100_000
     maximum_request_body_bytes: int = 64 * 1024 * 1024
@@ -39,6 +47,13 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def reject_development_secrets_outside_development(self) -> "Settings":
+        if self.publication_backend == "seaweedfs" and any(
+            part in {"", ".", ".."} or any(character in part for character in ("\\", ":", "\x00"))
+            for part in self.publication_s3_prefix.split("/")
+        ):
+            raise ValueError("publication_s3_prefix must be a normalized relative prefix")
+        if self.publication_backend == "disk" and not self.publication_disk_root.is_absolute():
+            raise ValueError("publication_disk_root must be absolute")
         self.hash_algorithm = self.hash_algorithm.lower()
         if self.hash_algorithm not in {"sha256", "xxhash3", "blake3"}:
             raise ValueError("hash_algorithm must be sha256, xxhash3, or blake3")

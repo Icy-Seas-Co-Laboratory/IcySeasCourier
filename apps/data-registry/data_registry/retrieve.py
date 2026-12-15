@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
@@ -63,14 +64,18 @@ def _write_verified(reader: BinaryIO, record: TransferFile, destination: Path) -
     os.utime(destination, (timestamp, timestamp), follow_symlinks=False)
 
 
-def _retrieve_object(storage: ObjectStorage, item: TransferObject, root: Path) -> int:
+def reconstruct_object(
+    storage: ObjectStorage,
+    item: TransferObject,
+    restore_file: Callable[[BinaryIO, TransferFile], None],
+) -> int:
     expected = sorted(item.files, key=lambda value: value.member_index or 0)
     body = storage.open_object(item.object_key)
     try:
         if item.kind == "file":
             if len(expected) != 1:
                 raise RetrievalError("standalone transport object does not contain one file")
-            _write_verified(body, expected[0], _safe_output(root, expected[0].relative_path))
+            restore_file(body, expected[0])
             return 1
         if item.kind != "pack":
             raise RetrievalError(f"unsupported transport object kind: {item.kind}")
@@ -89,7 +94,7 @@ def _retrieve_object(storage: ObjectStorage, item: TransferObject, root: Path) -
                     raise RetrievalError(
                         f"{record.relative_path}: pack metadata does not match the manifest"
                     )
-                _write_verified(member.reader, record, _safe_output(root, record.relative_path))
+                restore_file(member.reader, record)
                 restored += 1
         except PackFormatError as error:
             raise RetrievalError(f"invalid Courier pack: {error}") from error
@@ -115,7 +120,13 @@ def retrieve_transfer_record(transfer: Transfer, storage: ObjectStorage, destina
     restored = 0
     try:
         for item in sorted(transfer.transport_objects, key=lambda value: str(value.id)):
-            restored += _retrieve_object(storage, item, data_root)
+            restored += reconstruct_object(
+                storage,
+                item,
+                lambda reader, record: _write_verified(
+                    reader, record, _safe_output(data_root, record.relative_path)
+                ),
+            )
         if restored != transfer.file_count:
             raise RetrievalError(
                 f"manifest expected {transfer.file_count} files, but {restored} were restored"

@@ -73,6 +73,37 @@ The Data Registry is Courier's control plane. It manages projects, distinct uplo
 
 The Registry has its own version in `pyproject.toml`. Increase it and refresh `uv.lock` whenever deployable Registry code changes; CI enforces this. Docker images automatically stamp a `src-...` fingerprint of the packaged source, and `REGISTRY_BUILD_ID` can override it with a commit ID. The landing page and `/api/v1/version` report both values.
 
+## Materialized datasets
+
+The optional publication worker converts verified v3 transfers into
+[portable dataset folders](../../schemas/portable-dataset-v1.md). It publishes
+eligible completed transfers, including existing transfers, in verification order.
+Incoming transport objects remain available to v3 clients.
+
+Set `REGISTRY_PUBLICATION_BACKEND=disk` or `seaweedfs` in the Compose environment
+and run `docker compose --profile publication up -d --build`. Disk generations
+are under `REGISTRY_EXPORT_PATH/published` on the host. SeaweedFS generations
+appear under `REGISTRY_PUBLICATION_S3_PREFIX` in the Registry bucket. Run Alembic
+through the standard Registry startup before starting the publication worker.
+
+The worker writes to a private generation and records its committed reference
+after every file and its provenance are verified. Download sessions use
+`GET /api/v1/downloads/{transfer_id}/publication` to discover committed
+representations. For SeaweedFS, send a logical `path` to
+`POST /api/v1/downloads/{transfer_id}/publication/authorize` for a short-lived
+direct S3 URL. The `metadata/{artifact}` endpoint authorizes the corresponding
+portable manifest, inventory, receipt, event log, or source manifest. Disk
+representations are read from the host filesystem.
+
+Operators can inspect each backend's state through
+`GET /api/v1/admin/transfers/{transfer_id}/publication` and retry a failed job
+with `POST /api/v1/admin/transfers/{transfer_id}/publication/{backend}/retry`.
+Transfers with active or committed publications are protected from the existing
+purge endpoint. A killed or fenced worker may leave an unreferenced generation.
+Before reclaiming storage, stop publication workers and compare generations
+against the Registry's committed references. Published copies need their own
+backup and retention policy.
+
 ## Development
 
 ```bash

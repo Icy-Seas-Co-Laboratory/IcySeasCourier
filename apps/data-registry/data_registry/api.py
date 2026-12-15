@@ -3,6 +3,7 @@ import json
 import shlex
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, HTTPException, Response, status
@@ -24,6 +25,7 @@ from .models import (
     AdminSecurity,
     AuditEvent,
     CourierSession,
+    DatasetPublication,
     Project,
     Transfer,
     TransferFile,
@@ -48,6 +50,7 @@ from .schemas import (
     BuildInfoResponse,
     CompleteMultipartRequest,
     CompleteMultipartResponse,
+    DatasetPublicationStatus,
     DownloadDatasetSummary,
     DownloadObject,
     DownloadPlan,
@@ -64,6 +67,8 @@ from .schemas import (
     PartsResponse,
     ProjectCreate,
     ProjectResponse,
+    PublishedFileAuthorization,
+    PublishedFileRequest,
     SessionAuthorization,
     SessionRefresh,
     SessionResponse,
@@ -599,13 +604,19 @@ def retry_failed_transfer(
     if transfer.status != "failed":
         raise HTTPException(status_code=409, detail="only failed transfers can be retried")
     files_not_ready = any(item.status not in {"uploaded", "verified"} for item in transfer.files)
-    if not transfer.files or files_not_ready:
+    objects_not_ready = any(
+        item.status not in {"uploaded", "verified"} for item in transfer.transport_objects
+    )
+    if transfer.manifest_sha256 is None or files_not_ready or objects_not_ready:
         raise HTTPException(
             status_code=409, detail="transfer objects are not ready for verification"
         )
     transfer.status = "finalizing"
     transfer.verification_error = None
     transfer.verification_started_at = None
+    transfer.verification_retry_base = transfer.verification_attempt_count
+    transfer.verification_retry_after = None
+    transfer.verification_lease_expires_at = None
     for item in transfer.files:
         item.verification_error = None
     record_event(
@@ -634,6 +645,15 @@ def delete_transfer(
     if transfer is None:
         raise HTTPException(status_code=404, detail="transfer not found")
 
+    if database.scalar(
+        select(DatasetPublication.transfer_id).where(
+            DatasetPublication.transfer_id == transfer.id,
+            DatasetPublication.status.in_(("running", "published")),
+        ).limit(1)
+    ) is not None:
+        raise HTTPException(
+            status_code=409, detail="transfer has an active or committed publication"
+        )
     object_keys = {item.object_key for item in transfer.transport_objects}
     object_keys.update(item.object_key for item in transfer.files)
     for item in transfer.transport_objects:
@@ -862,6 +882,143 @@ def require_download_invitation(identity: CourierIdentity) -> set[uuid.UUID]:
     if identity.invitation.purpose != "download":
         raise HTTPException(status_code=403, detail="invitation does not allow downloads")
     return {project.id for project in identity.invitation.projects}
+
+
+@admin.get(
+    "/transfers/{transfer_id}/publication", response_model=list[DatasetPublicationStatus]
+)
+def publication_status(
+    transfer_id: str, database: Database, _: AdminActor
+) -> list[DatasetPublicationStatus]:
+    internal_id = database.scalar(select(Transfer.id).where(Transfer.public_id == transfer_id))
+    if internal_id is None:
+        raise HTTPException(status_code=404, detail="transfer not found")
+    jobs = database.scalars(
+        select(DatasetPublication).where(DatasetPublication.transfer_id == internal_id)
+    )
+    return [DatasetPublicationStatus.model_validate(job) for job in jobs]
+
+
+@admin.post(
+    "/transfers/{transfer_id}/publication/{backend}/retry", response_model=DatasetPublicationStatus
+)
+def retry_publication(
+    transfer_id: str, backend: str, database: Database, actor: AdminActor
+) -> DatasetPublicationStatus:
+    internal_id = database.scalar(select(Transfer.id).where(Transfer.public_id == transfer_id))
+    job = (
+        database.get(DatasetPublication, (internal_id, backend), with_for_update=True)
+        if internal_id is not None else None
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="publication not found")
+    if job.status != "failed":
+        raise HTTPException(status_code=409, detail="only failed publications can be retried")
+    job.status = "pending"
+    job.attempt_count = 0
+    job.retry_at = datetime.now(UTC)
+    job.error = None
+    record_event(
+        database,
+        actor=actor,
+        action="transfer.publication_retry_requested",
+        object_type="transfer",
+        object_id=transfer_id,
+        metadata={"backend": backend},
+    )
+    database.commit()
+    return DatasetPublicationStatus.model_validate(job)
+
+
+@client.get(
+    "/downloads/{transfer_id}/publication", response_model=list[DatasetPublicationStatus]
+)
+def downloadable_publications(
+    transfer_id: str, database: Database, identity: CourierIdentity
+) -> list[DatasetPublicationStatus]:
+    project_ids = require_download_invitation(identity)
+    jobs = database.scalars(
+        select(DatasetPublication)
+        .join(Transfer, Transfer.id == DatasetPublication.transfer_id)
+        .where(
+            Transfer.public_id == transfer_id,
+            Transfer.project_id.in_(project_ids),
+            Transfer.status == "complete",
+            DatasetPublication.status == "published",
+        )
+    )
+    return [DatasetPublicationStatus.model_validate(job) for job in jobs]
+
+
+@client.post(
+    "/downloads/{transfer_id}/publication/authorize", response_model=PublishedFileAuthorization
+)
+def authorize_published_file(
+    transfer_id: str,
+    payload: PublishedFileRequest,
+    database: Database,
+    identity: CourierIdentity,
+    storage: Storage,
+) -> PublishedFileAuthorization:
+    project_ids = require_download_invitation(identity)
+    match = database.execute(
+        select(DatasetPublication.locator, TransferFile.original_size)
+        .join(Transfer, Transfer.id == DatasetPublication.transfer_id)
+        .join(TransferFile, TransferFile.transfer_id == Transfer.id)
+        .where(
+            Transfer.public_id == transfer_id,
+            Transfer.project_id.in_(project_ids),
+            Transfer.status == "complete",
+            TransferFile.relative_path == payload.path,
+            DatasetPublication.backend == "seaweedfs",
+            DatasetPublication.status == "published",
+        )
+    ).one_or_none()
+    if match is None or match.locator is None:
+        raise HTTPException(status_code=404, detail="published file not found")
+    return PublishedFileAuthorization(
+        url=storage.authorize_download(f"{match.locator}/data/{payload.path}"),
+        size=match.original_size,
+        expires_in_seconds=storage.url_lifetime,
+    )
+
+
+@client.post(
+    "/downloads/{transfer_id}/publication/metadata/{artifact}",
+    response_model=PublishedFileAuthorization,
+)
+def authorize_publication_metadata(
+    transfer_id: str,
+    artifact: Literal["manifest", "inventory", "receipt", "events", "source-manifest"],
+    database: Database,
+    identity: CourierIdentity,
+    storage: Storage,
+) -> PublishedFileAuthorization:
+    project_ids = require_download_invitation(identity)
+    locator = database.scalar(
+        select(DatasetPublication.locator)
+        .join(Transfer, Transfer.id == DatasetPublication.transfer_id)
+        .where(
+            Transfer.public_id == transfer_id,
+            Transfer.project_id.in_(project_ids),
+            Transfer.status == "complete",
+            DatasetPublication.backend == "seaweedfs",
+            DatasetPublication.status == "published",
+        )
+    )
+    if locator is None:
+        raise HTTPException(status_code=404, detail="published metadata not found")
+    metadata_path = {
+        "manifest": "manifest.json",
+        "inventory": "files.jsonl",
+        "receipt": "provenance/receipt.json",
+        "events": "provenance/events.jsonl",
+        "source-manifest": "provenance/source-manifest-v3.json",
+    }[artifact]
+    return PublishedFileAuthorization(
+        url=storage.authorize_download(f"{locator}/{metadata_path}"),
+        expires_in_seconds=storage.url_lifetime,
+    )
 
 
 @client.get("/downloads", response_model=list[DownloadDatasetSummary])

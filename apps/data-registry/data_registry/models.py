@@ -121,6 +121,9 @@ class Transfer(Base):
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verification_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verification_attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    verification_retry_base: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    verification_retry_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verification_lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verification_error: Mapped[str | None] = mapped_column(Text)
     hash_algorithm: Mapped[str] = mapped_column(String(20), default="sha256")
     project: Mapped[Project] = relationship(lazy="joined")
@@ -227,6 +230,23 @@ class VerificationAttempt(Base):
     verified_file_count: Mapped[int] = mapped_column(Integer, default=0)
     verified_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class DatasetPublication(Base):
+    __tablename__ = "dataset_publications"
+    transfer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("transfers.id", ondelete="CASCADE"), primary_key=True
+    )
+    backend: Mapped[str] = mapped_column(String(20), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20))
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    lease_id: Mapped[uuid.UUID | None]
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+    locator: Mapped[str | None] = mapped_column(Text)
+    manifest: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AuditEvent(Base):
